@@ -1,0 +1,39 @@
+{% from "_macros.j2" import header %}{{ header("dictionary", "controlDict") }}
+
+application     simpleFoam;
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         {{ end_time }};
+deltaT          1;
+writeControl    timeStep;
+writeInterval   {{ end_time }};
+purgeWrite      2;
+writeFormat     binary;
+writePrecision  8;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable true;
+
+functions
+{
+    forceCoeffs
+    {
+        type            forceCoeffs;
+        libs            (forces);
+        writeControl    timeStep;
+        writeInterval   {{ force_interval }};
+        patches         ("model.*");
+        // Incompressible solver: p is kinematic, so rhoInf = 1 yields the correct coefficients.
+        rho             rhoInf;
+        rhoInf          1;
+        CofR            {{ force.cofr|vec }};
+        dragDir         {{ force.drag_dir|vec }};
+        liftDir         {{ force.lift_dir|vec }};
+        pitchAxis       (0 0 1);
+        magUInf         {{ flow.mag_u|num }};
+        lRef            {{ force.l_ref|num }};
+        Aref            {{ force.a_ref|num }};
+    }
+}

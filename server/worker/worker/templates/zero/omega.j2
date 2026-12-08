@@ -1,0 +1,12 @@
+{% from "_macros.j2" import header %}{{ header("volScalarField", "omega", "0") }}
+
+dimensions      [0 0 -1 0 0 0 0];
+internalField   uniform {{ flow.omega|num }};
+
+boundaryField
+{
+    inlet   { type fixedValue; value uniform {{ flow.omega|num }}; }
+    outlet  { type inletOutlet; inletValue uniform {{ flow.omega|num }}; value uniform {{ flow.omega|num }}; }
+    "(ymin|ymax|zmin|zmax)" { type zeroGradient; }
+    "model.*" { type omegaWallFunction; value uniform {{ flow.omega|num }}; }
+}

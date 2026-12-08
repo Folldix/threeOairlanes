@@ -1,10 +1,10 @@
-"""Repository abstraction; in-memory now, PostgreSQL later."""
+"""Repository abstraction. InMemoryRepository (tests/dev) and SqlRepository (PostgreSQL, see sql_repository.py)."""
 from __future__ import annotations
 
 from typing import Protocol
 from uuid import UUID
 
-from .models import Case, Project, Result, Run
+from .models import ACTIVE_STATUSES, Case, Geometry, Project, Result, Run
 
 
 class Repository(Protocol):
@@ -17,8 +17,12 @@ class Repository(Protocol):
     def add_run(self, r: Run) -> Run: ...
     def get_run(self, id: UUID) -> Run | None: ...
     def save_run(self, r: Run) -> Run: ...
+    def count_active_runs(self, user_id: str) -> int: ...
     def get_result(self, run_id: UUID) -> Result | None: ...
     def save_result(self, r: Result) -> Result: ...
+    def add_geometry(self, g: Geometry) -> Geometry: ...
+    def get_geometry(self, id: UUID) -> Geometry | None: ...
+    def save_geometry(self, g: Geometry) -> Geometry: ...
 
 
 class InMemoryRepository:
@@ -27,6 +31,7 @@ class InMemoryRepository:
         self._cases: dict[UUID, Case] = {}
         self._runs: dict[UUID, Run] = {}
         self._results: dict[UUID, Result] = {}
+        self._geometries: dict[UUID, Geometry] = {}
 
     def add_project(self, p: Project) -> Project:
         self._projects[p.id] = p
@@ -65,3 +70,17 @@ class InMemoryRepository:
     def save_result(self, r: Result) -> Result:
         self._results[r.run_id] = r
         return r
+
+    def count_active_runs(self, user_id: str) -> int:
+        return sum(1 for r in self._runs.values() if r.user_id == user_id and r.status in ACTIVE_STATUSES)
+
+    def add_geometry(self, g: Geometry) -> Geometry:
+        self._geometries[g.id] = g
+        return g
+
+    def get_geometry(self, id: UUID) -> Geometry | None:
+        return self._geometries.get(id)
+
+    def save_geometry(self, g: Geometry) -> Geometry:
+        self._geometries[g.id] = g
+        return g

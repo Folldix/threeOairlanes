@@ -1,0 +1,12 @@
+{% from "_macros.j2" import header %}{{ header("volScalarField", "nut", "0") }}
+
+dimensions      [0 2 -1 0 0 0 0];
+internalField   uniform {{ flow.nut|num }};
+
+boundaryField
+{
+    inlet   { type calculated; value uniform {{ flow.nut|num }}; }
+    outlet  { type calculated; value uniform {{ flow.nut|num }}; }
+    "(ymin|ymax|zmin|zmax)" { type zeroGradient; }
+    "model.*" { type nutkWallFunction; value uniform 0; }
+}

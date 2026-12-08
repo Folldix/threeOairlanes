@@ -1,0 +1,4 @@
+{% from "_macros.j2" import header %}{{ header("dictionary", "transportProperties", "constant") }}
+
+transportModel  Newtonian;
+nu              {{ flow.nu|num }};

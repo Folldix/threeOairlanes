@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AeroTunnel API",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "paths": {
     "/api/projects": {
@@ -95,6 +95,135 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/geometries": {
+      "post": {
+        "tags": [
+          "geometries"
+        ],
+        "summary": "Create Geometry",
+        "operationId": "createGeometry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeometryCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeometryUpload"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Declared size exceeds the limit"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/geometries/{geometry_id}/complete": {
+      "post": {
+        "tags": [
+          "geometries"
+        ],
+        "summary": "Complete Geometry",
+        "operationId": "completeGeometryUpload",
+        "parameters": [
+          {
+            "name": "geometry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Geometry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Geometry"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Object not uploaded yet"
+          },
+          "413": {
+            "description": "Uploaded file too large"
+          },
+          "422": {
+            "description": "STL failed validation (detail = StlValidation)"
+          }
+        }
+      }
+    },
+    "/api/geometries/{geometry_id}": {
+      "get": {
+        "tags": [
+          "geometries"
+        ],
+        "summary": "Get Geometry",
+        "operationId": "getGeometry",
+        "parameters": [
+          {
+            "name": "geometry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Geometry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Geometry"
                 }
               }
             }
@@ -270,6 +399,23 @@
               "format": "uuid",
               "title": "Case Id"
             }
+          },
+          {
+            "name": "x-user-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
           }
         ],
         "requestBody": {
@@ -299,6 +445,12 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "User already has an active run"
+          },
+          "503": {
+            "description": "Queue unavailable"
           },
           "422": {
             "description": "Validation Error",
@@ -342,6 +494,70 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "runs"
+        ],
+        "summary": "Cancel Run",
+        "operationId": "cancelRun",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "x-user-id",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Run belongs to another user"
+          },
+          "409": {
+            "description": "Run already finished"
           },
           "422": {
             "description": "Validation Error",
@@ -398,13 +614,41 @@
           }
         }
       }
+    },
+    "/api/schemas/run-event": {
+      "get": {
+        "tags": [
+          "schemas"
+        ],
+        "summary": "Sample of the WS /ws/runs/{id} message (exists so clients can generate the RunEvent type)",
+        "operationId": "getRunEventSchema",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunEvent"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
-      "ArtifactLinks": {
+      "ArtifactKeys": {
         "properties": {
-          "slices_url": {
+          "slices": {
+            "items": {
+              "$ref": "#/components/schemas/SliceKeys"
+            },
+            "type": "array",
+            "title": "Slices"
+          },
+          "surface_cp": {
             "anyOf": [
               {
                 "type": "string"
@@ -413,7 +657,66 @@
                 "type": "null"
               }
             ],
-            "title": "Slices Url"
+            "title": "Surface Cp"
+          },
+          "force_history": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Force History"
+          },
+          "vtk_internal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vtk Internal"
+          },
+          "vtk_surface": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vtk Surface"
+          },
+          "log": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Log"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ArtifactKeys",
+        "description": "MinIO object keys (30-day lifecycle expiry)."
+      },
+      "ArtifactLinks": {
+        "properties": {
+          "slices": {
+            "items": {
+              "$ref": "#/components/schemas/SliceLinks"
+            },
+            "type": "array",
+            "title": "Slices"
           },
           "surface_cp_url": {
             "anyOf": [
@@ -448,6 +751,17 @@
             ],
             "title": "Vtk Url"
           },
+          "vtk_surface_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vtk Surface Url"
+          },
           "log_url": {
             "anyOf": [
               {
@@ -463,7 +777,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ArtifactLinks",
-        "description": "Signed MinIO URLs (30-day retention). Only links, never data arrays."
+        "description": "Signed MinIO GET URLs, regenerated on every read. Only links, never data arrays."
       },
       "Case": {
         "properties": {
@@ -724,6 +1038,27 @@
             "exclusiveMinimum": 0.0,
             "title": "Density",
             "default": 1.204
+          },
+          "angle_of_attack_deg": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Angle Of Attack Deg",
+            "default": 0.0
+          },
+          "sideslip_deg": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Sideslip Deg",
+            "default": 0.0
+          },
+          "turbulence_intensity": {
+            "type": "number",
+            "maximum": 0.2,
+            "exclusiveMinimum": 0.0,
+            "title": "Turbulence Intensity",
+            "default": 0.01
           }
         },
         "additionalProperties": false,
@@ -758,6 +1093,125 @@
         ],
         "title": "ForceSample"
       },
+      "Geometry": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "format": {
+            "$ref": "#/components/schemas/GeometryFormat",
+            "default": "stl"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Size Bytes"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GeometryStatus",
+            "default": "pending_upload"
+          },
+          "validation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StlValidation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "glb_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glb Url"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "name",
+          "size_bytes"
+        ],
+        "title": "Geometry"
+      },
+      "GeometryCreate": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "format": {
+            "$ref": "#/components/schemas/GeometryFormat",
+            "default": "stl"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Size Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "name",
+          "size_bytes"
+        ],
+        "title": "GeometryCreate"
+      },
+      "GeometryFormat": {
+        "type": "string",
+        "enum": [
+          "stl",
+          "obj",
+          "glb"
+        ],
+        "title": "GeometryFormat"
+      },
       "GeometryRef": {
         "properties": {
           "kind": {
@@ -784,6 +1238,52 @@
           "geometry_id"
         ],
         "title": "GeometryRef"
+      },
+      "GeometryStatus": {
+        "type": "string",
+        "enum": [
+          "pending_upload",
+          "valid",
+          "invalid"
+        ],
+        "title": "GeometryStatus"
+      },
+      "GeometryUpload": {
+        "properties": {
+          "geometry": {
+            "$ref": "#/components/schemas/Geometry"
+          },
+          "upload_url": {
+            "type": "string",
+            "title": "Upload Url"
+          },
+          "upload_method": {
+            "type": "string",
+            "const": "PUT",
+            "title": "Upload Method",
+            "default": "PUT"
+          },
+          "upload_headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Upload Headers"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "geometry",
+          "upload_url",
+          "expires_in"
+        ],
+        "title": "GeometryUpload",
+        "description": "Response of POST /api/geometries: the record plus a presigned PUT URL."
       },
       "HTTPValidationError": {
         "properties": {
@@ -916,6 +1416,9 @@
             "maxItems": 1000,
             "title": "History Tail"
           },
+          "artifact_keys": {
+            "$ref": "#/components/schemas/ArtifactKeys"
+          },
           "artifacts": {
             "$ref": "#/components/schemas/ArtifactLinks"
           },
@@ -944,12 +1447,28 @@
             "format": "uuid",
             "title": "Case Id"
           },
+          "user_id": {
+            "type": "string",
+            "title": "User Id",
+            "default": "anonymous"
+          },
           "status": {
             "$ref": "#/components/schemas/RunStatus",
             "default": "queued"
           },
           "backend": {
             "$ref": "#/components/schemas/SolverBackendKind"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
           },
           "progress": {
             "type": "number",
@@ -974,6 +1493,17 @@
               }
             ],
             "title": "Error"
+          },
+          "log_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Log Key"
           },
           "log_url": {
             "anyOf": [
@@ -1022,16 +1552,193 @@
         "type": "object",
         "title": "RunCreate"
       },
+      "RunEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "run_event",
+            "title": "Type",
+            "default": "run_event"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "progress": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Progress"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Step"
+          },
+          "residuals": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Residuals"
+          },
+          "cd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cd"
+          },
+          "cl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cl"
+          },
+          "log_tail": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Log Tail"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "status",
+          "progress",
+          "step"
+        ],
+        "title": "RunEvent",
+        "description": "Small event sent over WS /ws/runs/{id} (Redis pub/sub). Scalars and short lists only."
+      },
       "RunStatus": {
         "type": "string",
         "enum": [
           "queued",
-          "running",
-          "completed",
+          "meshing",
+          "solving",
+          "postprocessing",
+          "done",
           "failed",
           "cancelled"
         ],
-        "title": "RunStatus"
+        "title": "RunStatus",
+        "description": "queued -> meshing -> solving -> postprocessing -> done (or failed / cancelled)."
+      },
+      "SliceKeys": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "axis": {
+            "type": "string",
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ],
+            "title": "Axis"
+          },
+          "header_key": {
+            "type": "string",
+            "title": "Header Key"
+          },
+          "data_key": {
+            "type": "string",
+            "title": "Data Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "axis",
+          "header_key",
+          "data_key"
+        ],
+        "title": "SliceKeys"
+      },
+      "SliceLinks": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "axis": {
+            "type": "string",
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ],
+            "title": "Axis"
+          },
+          "header_url": {
+            "type": "string",
+            "title": "Header Url"
+          },
+          "data_url": {
+            "type": "string",
+            "title": "Data Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "axis",
+          "header_url",
+          "data_url"
+        ],
+        "title": "SliceLinks",
+        "description": "Server binary slice = JSON header (shape, axis, bounds, field, units) + Float32 payload."
       },
       "SolverBackendKind": {
         "type": "string",
@@ -1060,6 +1767,13 @@
             "exclusiveMinimum": 0.0,
             "title": "Force Read Interval",
             "default": 100
+          },
+          "mesh_refinement_level": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 0.0,
+            "title": "Mesh Refinement Level",
+            "default": 3
           }
         },
         "additionalProperties": false,
@@ -1110,6 +1824,117 @@
           "diameter"
         ],
         "title": "SpherePrimitive"
+      },
+      "StlValidation": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "binary",
+                  "ascii"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Encoding"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "default": 0
+          },
+          "triangles": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Triangles",
+            "default": 0
+          },
+          "vertices": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Vertices",
+            "default": 0
+          },
+          "open_edges": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Open Edges",
+            "default": 0
+          },
+          "non_manifold_edges": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Non Manifold Edges",
+            "default": 0
+          },
+          "degenerate_triangles": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Degenerate Triangles",
+            "default": 0
+          },
+          "closed": {
+            "type": "boolean",
+            "title": "Closed",
+            "default": false
+          },
+          "bounds": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 6,
+                "minItems": 6
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounds"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Errors"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "StlValidation",
+        "description": "Result of the server-side STL check."
       },
       "ValidationError": {
         "properties": {

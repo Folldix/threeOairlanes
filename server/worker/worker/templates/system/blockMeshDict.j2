@@ -1,0 +1,35 @@
+{% from "_macros.j2" import header %}{{ header("dictionary", "blockMeshDict") }}
+
+// Virtual wind tunnel: the block IS the computational domain.
+scale 1;
+
+vertices
+(
+    ({{ d.xmin|num }} {{ d.ymin|num }} {{ d.zmin|num }})
+    ({{ d.xmax|num }} {{ d.ymin|num }} {{ d.zmin|num }})
+    ({{ d.xmax|num }} {{ d.ymax|num }} {{ d.zmin|num }})
+    ({{ d.xmin|num }} {{ d.ymax|num }} {{ d.zmin|num }})
+    ({{ d.xmin|num }} {{ d.ymin|num }} {{ d.zmax|num }})
+    ({{ d.xmax|num }} {{ d.ymin|num }} {{ d.zmax|num }})
+    ({{ d.xmax|num }} {{ d.ymax|num }} {{ d.zmax|num }})
+    ({{ d.xmin|num }} {{ d.ymax|num }} {{ d.zmax|num }})
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) ({{ d.nx }} {{ d.ny }} {{ d.nz }}) simpleGrading (1 1 1)
+);
+
+edges ();
+
+boundary
+(
+    inlet  { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    ymin   { type patch; faces ((0 1 5 4)); }
+    ymax   { type patch; faces ((3 7 6 2)); }
+    zmin   { type patch; faces ((0 3 2 1)); }
+    zmax   { type patch; faces ((4 5 6 7)); }
+);
+
+mergePatchPairs ();

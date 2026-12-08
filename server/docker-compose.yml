@@ -21,12 +21,14 @@ services:
       retries: 10
 
   minio:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set in .env}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set in .env}
-    ports: ["9000:9000", "9001:9001"]
+    # S3 API: browsers PUT/GET presigned URLs here (S3_PUBLIC_ENDPOINT). Console is local-only.
+    # For a remote deployment put MinIO behind a TLS reverse proxy instead of publishing 9000.
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: [miniodata:/data]
     networks: [internal, default]
 
@@ -35,20 +37,41 @@ services:
     env_file: .env
     environment:
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,tauri://localhost,http://tauri.localhost}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
     ports: ["8000:8000"]
     networks: [internal, default]
     depends_on: [postgres, redis, minio]
 
   worker:
-    build: ./worker
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
     env_file: .env
     environment:
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
-    # Worker must not reach external networks; it only talks to redis/minio on the internal net.
+      FOAM_IMAGE: ${FOAM_IMAGE:-opencfd/openfoam-default:2406}
+      PARAVIEW_IMAGE: ${PARAVIEW_IMAGE:-aerotunnel/paraview:5.11}
+      WORK_VOLUME: aerotunnel_workdata
+      WORK_DIR: /work
+    volumes:
+      # SECURITY: the Docker socket is root-equivalent on the host. It is needed to start the
+      # isolated (network_mode=none) OpenFOAM/ParaView containers. See worker/worker/runner.py.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - workdata:/work
+    # The worker only talks to redis/postgres/minio on the internal net; solver containers have no network at all.
     networks: [internal]
-    mem_limit: 8g
-    cpus: 4
-    depends_on: [redis, minio]
+    mem_limit: 2g
+    cpus: 1
+    depends_on: [postgres, redis, minio]
+
+  # Build-only helper: `docker compose --profile images build paraview`
+  paraview:
+    profiles: [images]
+    image: ${PARAVIEW_IMAGE:-aerotunnel/paraview:5.11}
+    build:
+      context: ./worker
+      dockerfile: paraview.Dockerfile
 
 networks:
   internal:
@@ -57,3 +80,5 @@ networks:
 volumes:
   pgdata:
   miniodata:
+  workdata:
+    name: aerotunnel_workdata  # fixed name: sibling containers mount it by name

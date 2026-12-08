@@ -1,0 +1,10 @@
+{% macro header(cls, obj, loc=None) -%}
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       {{ cls }};
+{% if loc %}    location    "{{ loc }}";
+{% endif %}    object      {{ obj }};
+}
+{%- endmacro %}

@@ -1,0 +1,12 @@
+{% from "_macros.j2" import header %}{{ header("volScalarField", "k", "0") }}
+
+dimensions      [0 2 -2 0 0 0 0];
+internalField   uniform {{ flow.k|num }};
+
+boundaryField
+{
+    inlet   { type fixedValue; value uniform {{ flow.k|num }}; }
+    outlet  { type inletOutlet; inletValue uniform {{ flow.k|num }}; value uniform {{ flow.k|num }}; }
+    "(ymin|ymax|zmin|zmax)" { type zeroGradient; }
+    "model.*" { type kqRWallFunction; value uniform {{ flow.k|num }}; }
+}

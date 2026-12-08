@@ -1,0 +1,9 @@
+{% from "_macros.j2" import header %}{{ header("dictionary", "momentumTransport", "constant") }}
+
+simulationType RAS;
+RAS
+{
+    model       kOmegaSST;
+    turbulence  on;
+    printCoeffs on;
+}

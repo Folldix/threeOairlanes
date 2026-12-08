@@ -1,0 +1,12 @@
+{% from "_macros.j2" import header %}{{ header("volVectorField", "U", "0") }}
+
+dimensions      [0 1 -1 0 0 0 0];
+internalField   uniform {{ flow.u|vec }};
+
+boundaryField
+{
+    inlet   { type fixedValue; value uniform {{ flow.u|vec }}; }
+    outlet  { type inletOutlet; inletValue uniform (0 0 0); value uniform {{ flow.u|vec }}; }
+    "(ymin|ymax|zmin|zmax)" { type slip; }
+    "model.*" { type noSlip; }
+}
