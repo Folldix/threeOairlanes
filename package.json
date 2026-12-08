@@ -1,0 +1,25 @@
+{
+  "name": "aero-tunnel",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "pnpm -r --workspace-concurrency=1 typecheck",
+    "test": "pnpm -r --if-present test",
+    "build": "pnpm --filter @aero-tunnel/web build",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "gen:api": "pnpm --filter @aero-tunnel/api-client gen:api",
+    "dev": "pnpm --filter @aero-tunnel/web dev"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}
