@@ -119,6 +119,24 @@ describe("caseToSolverPlan", () => {
     expect(a.angleOfAttackDeg).toBe(8);
     expect(a.sideslipDeg).toBe(-3);
   });
+  it("стінки y/z: α -> y, β -> z; квазі-2D циліндр -> z periodic", () => {
+    const base = caseToSolverConfig(mk());
+    expect([base.wallBoundaryY, base.wallBoundaryZ]).toEqual(["freeSlip", "freeSlip"]);
+    const a = caseToSolverConfig(mk((x) => (x.flow.angle_of_attack_deg = 5)));
+    expect([a.wallBoundaryY, a.wallBoundaryZ]).toEqual(["freestream", "freeSlip"]);
+    const b = caseToSolverConfig(mk((x) => (x.flow.sideslip_deg = 5)));
+    expect([b.wallBoundaryY, b.wallBoundaryZ]).toEqual(["freeSlip", "freestream"]);
+    const cy = caseToSolverConfig(cylinderCase({ diameter: 0.05, velocity: velocityForRe(100, 0.05) }));
+    expect([cy.wallBoundaryY, cy.wallBoundaryZ]).toEqual(["freeSlip", "periodic"]);
+    const cyB = cylinderCase({ diameter: 0.05, velocity: velocityForRe(100, 0.05) });
+    cyB.flow.sideslip_deg = 3;
+    expect(caseToSolverConfig(cyB).wallBoundaryZ).toBe("freestream");
+  });
+  it("великий U -> Re_cell > 7 дає попередження solver.re_cell", () => {
+    const hi = caseToSolverPlan(mk((x) => (x.flow.inlet_velocity = 20)));
+    expect(hi.issues.some((i) => i.path === "solver.re_cell")).toBe(true);
+    expect(caseToSolverPlan(mk()).issues.some((i) => i.path === "solver.re_cell")).toBe(false);
+  });
   it("циліндр: екструзія на всю ширину по z", () => {
     const cy = cylinderCase({ diameter: 0.05, velocity: velocityForRe(100, 0.05) });
     const pl = caseToSolverPlan(cy);

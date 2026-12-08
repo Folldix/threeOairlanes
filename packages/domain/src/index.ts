@@ -6,3 +6,4 @@ export * from "./presets";
 export * from "./case";
 export * from "./examples";
 export * from "./deeplink";
+export * from "./desktop";

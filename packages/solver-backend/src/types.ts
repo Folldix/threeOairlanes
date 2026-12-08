@@ -20,6 +20,7 @@ export type SolverErrorKind =
   | "Degenerate"
   | "InvalidGrid"
   | "GridTooLarge"
+  | "LimitExceeded"
   // клієнтські
   | "WebGpuUnavailable"
   | "Worker"
@@ -44,7 +45,12 @@ export interface SolverConfig {
   uInlet: number;
   angleOfAttackDeg?: number;
   sideslipDeg?: number;
+  /** Типова умова для обох бічних напрямків (y, z), якщо `wallBoundaryY/Z` не задані. */
   wallBoundary?: WallBoundary;
+  /** Стінки по y (верх/низ). α ≠ 0 вимагає "freestream". */
+  wallBoundaryY?: WallBoundary;
+  /** Стінки по z (бічні). β ≠ 0 вимагає "freestream"; для квазі-2D — "periodic" або "freeSlip". */
+  wallBoundaryZ?: WallBoundary;
   charLengthCells?: number;
   refAreaCells?: number;
   forceReadbackInterval?: number;
@@ -78,10 +84,13 @@ export interface SolverInfo {
   memoryBytes: number;
   /** Масштаб, застосований до моделі при розміщенні (комірок на одиницю моделі), якщо була геометрія. */
   placementScale?: number;
+  /** Нефатальні попередження ядра при ініціалізації (напр. `Re_cell > 7`). */
+  warnings?: string[];
 }
 
 export type SliceAxis = "xy" | "xz" | "yz";
-export type SliceField = "speed" | "ux" | "uy" | "uz" | "cp" | "vorticity";
+export type SliceField = "speed" | "ux" | "uy" | "uz" | "cp" | "vorticity" | "vorticityN";
+/** `vorticityN` — знакова проєкція ω на нормаль зрізу (xy→ωz, xz→ωy, yz→ωx). */
 
 export interface SliceRequest {
   axis: SliceAxis;
@@ -99,6 +108,10 @@ export interface Scalars {
   fy: number;
   fz: number;
   mlups: number;
+  /** Коміркове Re = |u|/ν (поріг ризику TRT = 7). */
+  reCell: number;
+  /** Ризик нестабільності TRT: `reCell > 7` або знайдено комірки з локальним |u|/ν > 7. */
+  trtRisk: boolean;
 }
 
 /**
@@ -150,6 +163,8 @@ export interface LoadGeometryOptions {
   zUp?: boolean;
   alphaDeg?: number;
   betaDeg?: number;
+  /** Повернути також позиції вершин для відображення (див. `takeDisplayMesh`). */
+  displayMesh?: boolean;
 }
 
 /** Підтримувані можливості бекенда (для бейджа точності, пресетів сітки, підказки «Відкрити в десктопі»). */
@@ -178,6 +193,12 @@ export interface SolverBackend {
    * саму геометрію бекенд зберігає (байти) для наступного `init({obstacle:{kind:"geometry"}})`.
    */
   loadGeometry(data: ArrayBuffer, opts?: LoadGeometryOptions): Promise<GeometryInfo>;
+  /**
+   * Позиції вершин (Y-up після `zUp`, трикутники без індексації, 9 float на трикутник) останньої `loadGeometry`
+   * з `displayMesh: true`; одноразово (повторний виклик -> `null`). `null` — бекенд не віддає (десктоп):
+   * тоді UI розбирає модель окремо.
+   */
+  takeDisplayMesh(): Float32Array | null;
   releaseGeometry(): void;
   init(opts: SolverInitOptions): Promise<SolverInfo>;
   start(): void;
@@ -201,7 +222,7 @@ export interface SolverBackend {
 const KINDS: readonly SolverErrorKind[] = [
   "AdapterUnavailable", "DeviceRequest", "DeviceLost", "Gpu", "OutOfMemory", "InvalidConfig", "NonFinite", "Diverged",
   "Readback", "Config", "Internal", "Stl", "Obj", "Glb", "UnsupportedFormat", "EmptyMesh", "NonFiniteVertex",
-  "Degenerate", "InvalidGrid", "GridTooLarge",
+  "Degenerate", "InvalidGrid", "GridTooLarge", "LimitExceeded",
 ];
 
 /** Розбір повідомлень ядра виду `[Kind] текст`. */

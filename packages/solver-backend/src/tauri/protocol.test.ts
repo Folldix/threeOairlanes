@@ -33,6 +33,10 @@ describe("ASLC v2", () => {
     expect(f).toMatchObject({ axis: "yz", field: "vorticity", format: "f16" });
     expect(f.data).toBeInstanceOf(Uint16Array);
   });
+  it("код 6 = знакова завихреність vorticityN", () => {
+    expect(parseSlice(sliceBuf(0, 0, 6)).field).toBe("vorticityN");
+    expect(() => parseSlice(sliceBuf(0, 0, 7))).toThrow();
+  });
   it("відхиляє зіпсоване", () => {
     expect(() => parseSlice(new ArrayBuffer(8))).toThrow();
     const b = sliceBuf(0, 0, 0);

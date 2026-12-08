@@ -1,10 +1,12 @@
 import type { CaseCreate, SolverSpec } from "@aero-tunnel/api-client/types";
 import {
+  cellReynolds,
   checkStability,
   clampInletVelocity,
   deriveEffective,
   reMismatchIssue,
   reynolds,
+  trtRiskIssue,
   type EffectiveMapping,
   type Issue,
 } from "./units";
@@ -44,7 +46,12 @@ export interface LbmSolverConfig {
   uInlet: number;
   angleOfAttackDeg: number;
   sideslipDeg: number;
+  /** Типова умова (= y), для зворотної сумісності. */
   wallBoundary: WallBoundary;
+  /** Верх/низ труби: "freestream", якщо α ≠ 0, інакше "freeSlip". */
+  wallBoundaryY: WallBoundary;
+  /** Бічні стінки: "freestream", якщо β ≠ 0; для квазі-2D (екструзія на всю ширину) "periodic"; інакше "freeSlip". */
+  wallBoundaryZ: WallBoundary;
   charLengthCells: number;
   refAreaCells: number;
   forceReadbackInterval: number;
@@ -283,6 +290,22 @@ export function wallBoundaryFor(c: Pick<CaseCreate, "flow">, requested?: WallBou
   return requested ?? "freeSlip";
 }
 
+/**
+ * Умови на бічних стінках за правилами ядра: α ≠ 0 -> y = freestream, β ≠ 0 -> z = freestream.
+ * Квазі-2D (тіло на всю ширину по z, β = 0) -> z = periodic (freestream при малому nz нестабільний).
+ */
+export function wallBoundariesFor(
+  c: Pick<CaseCreate, "flow">,
+  opts: { requested?: WallBoundary; quasi2D?: boolean } = {},
+): { y: WallBoundary; z: WallBoundary } {
+  const alpha = (c.flow.angle_of_attack_deg ?? 0) !== 0;
+  const beta = (c.flow.sideslip_deg ?? 0) !== 0;
+  const base = opts.requested ?? "freeSlip";
+  const y: WallBoundary = alpha ? "freestream" : base;
+  const z: WallBoundary = beta ? "freestream" : opts.quasi2D && base === "freeSlip" ? "periodic" : base;
+  return { y, z };
+}
+
 export interface SolverPlan {
   config: LbmSolverConfig;
   obstacle: ObstaclePlan;
@@ -303,9 +326,11 @@ export interface PlanOptions extends ValidateOptions {
 
 /** Case -> конфіг WASM Solver + перешкода в комірках + мапінг одиниць (з обмеженням в'язкості). */
 export function caseToSolverPlan(c: CaseCreate, opts: PlanOptions = {}): SolverPlan {
-  const wall = wallBoundaryFor(c, opts.wallBoundary);
+  const walls = wallBoundariesFor(c, { requested: opts.wallBoundary, quasi2D: isQuasi2D(c, opts.mesh) });
+  const wall = walls.y;
   const particleCount = opts.particleCount ?? DEFAULT_PARTICLES;
-  const issues = validateCase(c, { ...opts, wallBoundary: wall, particleCount });
+  // α/β-перевірка валідації: потрібна freestream по відповідній осі (а не по обох).
+  const issues = validateCase(c, { ...opts, wallBoundary: walls.y === "freestream" || walls.z === "freestream" ? "freestream" : wall, particleCount });
   const d = c.domain;
   const dx = d.size_x / d.nx;
   const lengthCells = c.reference.length / dx;
@@ -315,6 +340,8 @@ export function caseToSolverPlan(c: CaseCreate, opts: PlanOptions = {}): SolverP
     uLatTarget,
   );
   issues.push(...checkStability(mapping));
+  const trt = trtRiskIssue(cellReynolds(mapping.uLat, mapping.nuLat));
+  if (trt) issues.push(trt);
   const mm = reMismatchIssue(mapping.re, mapping.reEffective);
   if (mm) issues.push(mm);
   if ((c.flow.angle_of_attack_deg ?? 0) !== 0 || (c.flow.sideslip_deg ?? 0) !== 0) {
@@ -352,6 +379,8 @@ export function caseToSolverPlan(c: CaseCreate, opts: PlanOptions = {}): SolverP
     angleOfAttackDeg: c.flow.angle_of_attack_deg ?? 0,
     sideslipDeg: c.flow.sideslip_deg ?? 0,
     wallBoundary: wall,
+    wallBoundaryY: walls.y,
+    wallBoundaryZ: walls.z,
     charLengthCells: lengthCells,
     refAreaCells: c.reference.area / (dx * dx),
     forceReadbackInterval: c.solver?.force_read_interval ?? 100,
@@ -363,6 +392,15 @@ export function caseToSolverPlan(c: CaseCreate, opts: PlanOptions = {}): SolverP
   };
   const memory = estimateMemory({ nx: d.nx, ny: d.ny, nz: d.nz, sliceStride: config.sliceStride, particles: particleCount });
   return { config, obstacle, mapping, issues, dx, memory };
+}
+
+/** Тіло на всю ширину труби по z (циліндр/екструзія): задача квазі-2D. */
+function isQuasi2D(c: CaseCreate, mesh?: MeshModelInfo | null): boolean {
+  const g = c.geometry;
+  const zSize = c.domain.size_z;
+  if (g.kind === "cylinder") return (g.length ?? zSize) >= zSize * 0.98;
+  if (g.kind === "mesh") return !!mesh && mesh.sizeM[2] >= zSize * 0.98;
+  return false;
 }
 
 export const caseToSolverConfig = (c: CaseCreate, o?: PlanOptions): LbmSolverConfig => caseToSolverPlan(c, o).config;

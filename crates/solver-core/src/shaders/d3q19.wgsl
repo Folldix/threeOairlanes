@@ -19,7 +19,7 @@ struct Params {
     stride: u32,       // зниження роздільності зрізу
     slice_axis: u32,   // 0 xy, 1 xz, 2 yz
     slice_index: u32,
-    slice_field: u32,  // 0 |u|, 1 ux, 2 uy, 3 uz, 4 cp, 5 |omega|
+    slice_field: u32,  // 0 |u|, 1 ux, 2 uy, 3 uz, 4 cp, 5 |omega|, 6 omega_n (знакова, проєкція на нормаль зрізу)
     slice_format: u32, // 0 f32, 1 f16 (по два значення у слові)
     out_w: u32, out_h: u32,
     out_total: u32,    // out_w * out_h
@@ -345,6 +345,13 @@ fn macro_fields(@builtin(global_invocation_id) g: vec3<u32>) {
 fn field_value(x: u32, y: u32, z: u32) -> f32 {
     let f = p.slice_field;
     if (f == 5u) { return length(vorticity(x, y, z)); }
+    if (f == 6u) {
+        // xy -> ωz, xz -> ωy, yz -> ωx
+        let w = vorticity(x, y, z);
+        if (p.slice_axis == 0u) { return w.z; }
+        if (p.slice_axis == 1u) { return w.y; }
+        return w.x;
+    }
     let m = macro_at(x, y, z);
     if (f == 0u) { return length(m.xyz); }
     if (f == 1u) { return m.x; }

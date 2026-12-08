@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  WindTunnelViewport, placeModelGeometry,
+  WindTunnelViewport, displayPlacement,
   type ModelSpec,
 } from "@aero-tunnel/render";
 import { sliceNormalSize, sliceToFloat32, type SliceAxis, type SliceField } from "@aero-tunnel/solver-backend";
@@ -9,6 +9,7 @@ import { fieldScaleFor, liveMetrics, useSimStore, type LocalModel } from "../sto
 import { useThemeStore } from "../theme";
 import { registerPrimaryViewport, useViewStore } from "../viewRegistry";
 import { ColorBar } from "./ColorBar";
+import { TrtWarning } from "./TrtWarning";
 import { Segmented } from "./primitives";
 
 const FIELDS: { value: SliceField; label: string }[] = [
@@ -17,15 +18,41 @@ const FIELDS: { value: SliceField; label: string }[] = [
   { value: "uy", label: "u_y" },
   { value: "uz", label: "u_z" },
   { value: "cp", label: "Cp" },
+  { value: "vorticityN", label: "ω (знак)" },
   { value: "vorticity", label: "|ω|" },
 ];
 
-/** Перешкода плану (комірки) -> модель для в'юпорта; для мешів розміщує клон відображуваної геометрії. */
+const primSpecs = new Map<string, ModelSpec>();
+const meshSpecs = new WeakMap<object, Map<string, ModelSpec>>();
+
+/**
+ * Перешкода плану (комірки) -> модель для в'юпорта. Спеки мемоізуються за значенням (zUp, lengthCells, center)
+ * та ідентичністю геометрії: новий об'єкт `planPreview.obstacle` при зміні U не дає нового спека, тож
+ * в'юпорт не перебудовує/не завантажує меш повторно. Меш — спільна одинична геометрія + трансформація.
+ */
 export function modelSpecFor(obstacle: ObstaclePlan, model: Pick<LocalModel, "display"> | null): ModelSpec | null {
-  if (obstacle.kind === "sphere" || obstacle.kind === "cylinder") return obstacle;
+  if (obstacle.kind === "sphere" || obstacle.kind === "cylinder") {
+    const key = JSON.stringify(obstacle);
+    let spec = primSpecs.get(key);
+    if (!spec) {
+      spec = obstacle;
+      if (primSpecs.size > 16) primSpecs.clear();
+      primSpecs.set(key, spec);
+    }
+    return spec;
+  }
   if (!model) return null;
-  const { geometry } = placeModelGeometry(model.display, { zUp: obstacle.zUp, lengthCells: obstacle.lengthCells, center: obstacle.center });
-  return { kind: "mesh", geometry };
+  const key = `${obstacle.zUp ? 1 : 0}|${obstacle.lengthCells}|${obstacle.center.join(",")}`;
+  let byKey = meshSpecs.get(model.display);
+  if (!byKey) meshSpecs.set(model.display, (byKey = new Map()));
+  let spec = byKey.get(key);
+  if (!spec) {
+    const { scale, position } = displayPlacement(model.display, { lengthCells: obstacle.lengthCells, center: obstacle.center });
+    spec = { kind: "mesh", geometry: model.display.geometry, scale, position, shared: true };
+    if (byKey.size > 16) byKey.clear();
+    byKey.set(key, spec);
+  }
+  return spec;
 }
 
 export function useModelSpec(): ModelSpec | null {
@@ -95,6 +122,7 @@ export function ViewportCanvas() {
       <ColorBar field={sliceReq.field} charLengthCells={charL} />
       <ViewportToolbar />
       <StatsOverlay />
+      <TrtWarning className="absolute bottom-3 right-3" />
     </div>
   );
 }
@@ -109,7 +137,7 @@ function ViewportToolbar() {
   const requestView = useViewStore((s) => s.requestView);
   const max = sliceNormalSize(sliceReq.axis, domain) - 1;
   return (
-    <div className="absolute right-3 top-3 flex flex-col items-end gap-2 rounded-lg border border-line bg-panel/90 p-2 text-xs text-fg backdrop-blur">
+    <div data-hide-in-presentation className="absolute right-3 top-3 flex flex-col items-end gap-2 rounded-lg border border-line bg-panel/90 p-2 text-xs text-fg backdrop-blur">
       <div className="flex items-center gap-2">
         <span className="text-muted">Зріз</span>
         <Segmented<SliceAxis>
@@ -177,7 +205,7 @@ const f = (v: number | undefined, d: number): string => (v === undefined || !Num
 export function StatsOverlay() {
   const sc = useSimStore((s) => s.scalars);
   return (
-    <div className="pointer-events-none absolute left-3 top-3 grid grid-cols-[auto_auto] gap-x-4 gap-y-0.5 rounded-lg border border-line bg-panel/90 px-3 py-2 text-xs text-fg backdrop-blur" style={{ fontVariantNumeric: "tabular-nums" }}>
+    <div className="pres-text pointer-events-none absolute left-3 top-3 grid grid-cols-[auto_auto] gap-x-4 gap-y-0.5 rounded-lg border border-line bg-panel/90 px-3 py-2 text-xs text-fg backdrop-blur" style={{ fontVariantNumeric: "tabular-nums" }}>
       <span className="text-muted">крок</span><span className="text-right font-mono" data-testid="stat-step">{sc ? String(sc.step) : "—"}</span>
       <span className="text-muted">MLUPS</span><span className="text-right font-mono" data-testid="stat-mlups">{f(sc?.mlups, 1)}</span>
       <span className="text-muted">Cd</span><span className="text-right font-mono" data-testid="stat-cd">{f(sc?.cd, 4)}</span>

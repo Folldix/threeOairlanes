@@ -49,3 +49,10 @@ body { background: var(--app); color: var(--fg); font-family: Inter, system-ui, 
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
 }
+
+/* Режим презентації (`data-presentation="true"` на <html> і на корені застосунку): без панелей і навігації,
+   крупніші лічильники та легенди; світла тема вмикається стором. */
+[data-presentation="true"] [data-hide-in-presentation] { display: none !important; }
+[data-presentation="true"] .pres-text { font-size: 1.25rem !important; line-height: 1.5 !important; }
+[data-presentation="true"] .pres-legend { width: 26rem !important; }
+[data-presentation="true"] .pres-legend .font-mono { font-size: 1.2rem; }

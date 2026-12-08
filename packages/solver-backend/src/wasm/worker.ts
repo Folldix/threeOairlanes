@@ -14,6 +14,8 @@ interface WorkerScope {
 const ctx = self as unknown as WorkerScope;
 
 const STEPS_PER_ITER = 8;
+/** Скільки порцій кроків може бути в черзі GPU (backpressure всередині `stepAsync`). */
+const MAX_IN_FLIGHT = 2;
 const STATS_EVERY_MS = 100;
 const SLICE_EVERY_MS = 33;
 const PARTICLES_EVERY_MS = 50;
@@ -55,6 +57,7 @@ function fail(e: unknown, fatal: boolean, reqId?: number): void {
   if (fatal) setStatus("error");
 }
 
+/** Віддає чергу повідомлень (pause/setInlet/ack) між порціями: `stepAsync` чекає GPU лише при повній черзі. */
 const yieldToEvents = (): Promise<void> =>
   new Promise((resolve) => {
     const ch = new MessageChannel();
@@ -74,7 +77,10 @@ function ownBuffer(a: Float32Array | Uint16Array): ArrayBuffer {
 function emitStats(s: Solver): void {
   const st = s.stats();
   if (!st) return;
-  const scalars = { step: st.step, cd: st.cd, cl: st.cl, cs: st.cs, fx: st.fx, fy: st.fy, fz: st.fz, mlups: st.mlups };
+  const scalars = {
+    step: st.step, cd: st.cd, cl: st.cl, cs: st.cs, fx: st.fx, fy: st.fy, fz: st.fz, mlups: st.mlups,
+    reCell: st.reCell, trtRisk: st.trtRisk,
+  };
   st.free();
   ctx.postMessage({ type: "scalars", scalars });
 }
@@ -112,12 +118,12 @@ async function loop(): Promise<void> {
       const s = solver;
       await exclusive(async () => {
         if (!running || s !== solver) return;
-        s.step(STEPS_PER_ITER);
+        await s.stepAsync(STEPS_PER_ITER, MAX_IN_FLIGHT);
         if (particles.enabled) s.advectParticles(STEPS_PER_ITER);
         const now = performance.now();
         if (sliceReq && !sliceInFlight && now - lastSlice >= SLICE_EVERY_MS) {
           lastSlice = now;
-          await emitSlice(s, sliceReq); // await readback також синхронізує чергу GPU (backpressure)
+          await emitSlice(s, sliceReq);
         }
         if (particles.enabled && !particlesInFlight && now - lastParticles >= PARTICLES_EVERY_MS) {
           lastParticles = now;
@@ -159,7 +165,13 @@ async function handleLoadGeometry(reqId: number, bytes: ArrayBuffer, opts: LoadG
     try {
       const info = g.geometryInfo(opts.alphaDeg ?? 0, opts.betaDeg ?? 0) as GeometryInfo;
       geometrySource = src;
-      ctx.postMessage({ type: "geometryLoaded", reqId, info });
+      if (opts.displayMesh) {
+        // Позиції для відображення (Y-up): єдиний парсинг моделі, без другого розбору в main-потоці.
+        const buf = ownBuffer(g.positions());
+        ctx.postMessage({ type: "geometryLoaded", reqId, info, positions: buf }, [buf]);
+      } else {
+        ctx.postMessage({ type: "geometryLoaded", reqId, info });
+      }
     } finally {
       g.free();
     }
@@ -249,7 +261,12 @@ async function handleInit(reqId: number, config: SolverConfig, obstacle: Obstacl
       ctx.postMessage({
         type: "ready",
         reqId,
-        info: { ...dims, memoryBytes: s.memoryBytes(), ...(placementScale !== undefined ? { placementScale } : {}) },
+        info: {
+          ...dims,
+          memoryBytes: s.memoryBytes(),
+          warnings: s.warnings(),
+          ...(placementScale !== undefined ? { placementScale } : {}),
+        },
       });
       setStatus("ready");
       if (sliceReq) await emitSlice(s, sliceReq); // початковий кадр

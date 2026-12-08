@@ -30,6 +30,7 @@ export class WasmBackend implements SolverBackend {
   private statuses = new Emitter<BackendStatus>();
   private errors = new Emitter<SolverError>();
   private caps: Promise<BackendCapabilities> | null = null;
+  private displayMesh: Float32Array | null = null;
 
   /** Ліміти адаптера з головного потоку (запит адаптера легкий і не блокує UI). */
   capabilities(): Promise<BackendCapabilities> {
@@ -97,6 +98,7 @@ export class WasmBackend implements SolverBackend {
     if (this.status === "disposed") return;
     switch (m.type) {
       case "geometryLoaded":
+        this.displayMesh = m.positions ? new Float32Array(m.positions) : null;
         this.settle<GeometryInfo>(m.reqId, m.info);
         break;
       case "ready":
@@ -148,6 +150,12 @@ export class WasmBackend implements SolverBackend {
       msg: { type: "loadGeometry", reqId, bytes: data, opts },
       transfer: [data],
     }));
+  }
+
+  takeDisplayMesh(): Float32Array | null {
+    const m = this.displayMesh;
+    this.displayMesh = null;
+    return m;
   }
 
   releaseGeometry(): void { this.post({ type: "releaseGeometry" }); }

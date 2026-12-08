@@ -85,6 +85,8 @@ pub enum SliceField {
     Cp,
     /// `|ω|`, решіткові одиниці (1/крок); `ω* = ω·L/U` — безрозмірна.
     Vorticity,
+    /// Знакова проєкція `ω` на нормаль зрізу (xy -> ωz, xz -> ωy, yz -> ωx), решіткові одиниці.
+    VorticityNormal,
 }
 
 impl SliceField {
@@ -96,9 +98,10 @@ impl SliceField {
             SliceField::Uz => 3,
             SliceField::Cp => 4,
             SliceField::Vorticity => 5,
+            SliceField::VorticityNormal => 6,
         }
     }
-    /// З рядка `"speed" | "ux" | "uy" | "uz" | "cp" | "vorticity"`.
+    /// З рядка `"speed" | "ux" | "uy" | "uz" | "cp" | "vorticity" | "vorticityN"`.
     pub fn parse(s: &str) -> Result<Self> {
         match s {
             "speed" => Ok(Self::Speed),
@@ -107,6 +110,7 @@ impl SliceField {
             "uz" => Ok(Self::Uz),
             "cp" => Ok(Self::Cp),
             "vorticity" => Ok(Self::Vorticity),
+            "vorticityN" => Ok(Self::VorticityNormal),
             o => Err(SolverError::InvalidConfig(format!("slice field: {o}"))),
         }
     }

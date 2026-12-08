@@ -59,7 +59,7 @@ export function cssGradient(name: ColormapName, dir = "to right"): string {
 }
 export const viridisCssGradient = (dir = "to right"): string => cssGradient("viridis", dir);
 
-export type FieldKind = "speed" | "ux" | "uy" | "uz" | "cp" | "vorticity";
+export type FieldKind = "speed" | "ux" | "uy" | "uz" | "cp" | "vorticity" | "vorticityN";
 
 export interface FieldScale {
   colormap: ColormapName;
@@ -83,5 +83,7 @@ export function defaultFieldScale(field: FieldKind, charLengthCells = 1): FieldS
     case "uz": return { colormap: "diverging", min: -0.5, max: 0.5, scale: 1, label: "u_z / U∞" };
     case "cp": return { colormap: "diverging", min: -1, max: 1, scale: 1, label: "Cp" };
     case "vorticity": return { colormap: "diverging", min: -5, max: 5, scale: charLengthCells, label: "|ω| L / U∞" };
+    // Знакова ω_n (проєкція на нормаль зрізу): симетричний діапазон, нуль (білий) у центрі.
+    case "vorticityN": return { colormap: "diverging", min: -5, max: 5, scale: charLengthCells, label: "ω_n L / U∞" };
   }
 }

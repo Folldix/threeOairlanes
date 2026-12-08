@@ -4,8 +4,13 @@ import {
   MA_WARN,
   TAU_EPS,
   TAU_WARN,
+  RE_CELL_TRT_LIMIT,
   U_LAT_MAX,
+  cellReynolds,
   checkStability,
+  isTrtRisk,
+  reMismatchRatio,
+  trtRiskIssue,
   deriveFromTau,
   deriveFromULat,
   latticeVelocity,
@@ -165,5 +170,24 @@ describe("checkStability", () => {
     expect(m.re).toBeGreaterThan(4e4);
     expect(m.tau).toBeLessThan(TAU_WARN);
     expect(checkStability(m).some((x) => x.path === "solver.tau")).toBe(true);
+  });
+});
+
+describe("Re_cell і ризик TRT", () => {
+  it("cellReynolds = |u|/nu, поріг 7", () => {
+    expect(cellReynolds(0.05, 0.01)).toBeCloseTo(5, 10);
+    expect(cellReynolds(-0.07, 0.01)).toBeCloseTo(7, 10);
+    expect(cellReynolds(0.05, 0)).toBe(Infinity);
+    expect(RE_CELL_TRT_LIMIT).toBe(7);
+  });
+  it("isTrtRisk: строго більше 7", () => {
+    expect(isTrtRisk(7)).toBe(false);
+    expect(isTrtRisk(7.01)).toBe(true);
+    expect(trtRiskIssue(5)).toBeNull();
+    expect(trtRiskIssue(12)?.message).toMatch(/десктоп/);
+  });
+  it("reMismatchRatio", () => {
+    expect(reMismatchRatio(1000, 900)).toBeCloseTo(0.1, 10);
+    expect(reMismatchRatio(0, 5)).toBe(0);
   });
 });

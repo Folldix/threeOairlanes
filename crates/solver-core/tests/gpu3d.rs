@@ -254,6 +254,11 @@ fn sphere_re100_stable_cd_near_1_1() {
     // Завихреність у сліді ненульова.
     let vo = f32s(slice(&mut sim, SliceAxis::Xy, 48, SliceField::Vorticity));
     assert!(vo.iter().copied().fold(0.0, f32::max) > 1e-3);
+    // Знакова ωz у площині симетрії: обидва знаки по боки сліду, |ωz| ≈ |ω|.
+    let vn = f32s(slice(&mut sim, SliceAxis::Xy, 48, SliceField::VorticityNormal));
+    assert!(vn.iter().copied().fold(0.0, f32::max) > 1e-3, "немає ω>0");
+    assert!(vn.iter().copied().fold(0.0, f32::min) < -1e-3, "немає ω<0");
+    assert!(vn.iter().zip(&vo).all(|(n, m)| n.abs() <= m + 1e-5));
     // Частинки: адвекція у реальному полі лишає всі точки в домені та поза тілом.
     for _ in 0..100 {
         sim.advect_particles(20.0).unwrap();

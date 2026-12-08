@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { CaseCreate } from "@aero-tunnel/api-client/types";
 import { parseDesktopDeepLink } from "@aero-tunnel/domain";
 import { isTauri, onDeepLink } from "@aero-tunnel/solver-backend";
-import { AccuracyBadge, Button, cx, useSimStore, useThemeStore } from "@aero-tunnel/ui";
+import { AccuracyBadge, Button, cx, usePresentationHotkey, usePresentationStore, useSimStore, useThemeStore } from "@aero-tunnel/ui";
 import { ROUTES, navigate, useRoute, type Route } from "./router";
 import { StartScreen } from "./screens/Start";
 import { EditorScreen } from "./screens/Editor";
@@ -23,6 +23,9 @@ export function App() {
   const theme = useThemeStore((s) => s.theme);
   const toggle = useThemeStore((s) => s.toggle);
   const kind = useSimStore((s) => s.backendKind);
+  const presentation = usePresentationStore((s) => s.on);
+  const togglePresentation = usePresentationStore((s) => s.toggle);
+  usePresentationHotkey();
   const Screen = SCREENS[route];
   const [linkNote, setLinkNote] = useState<string | null>(null);
 
@@ -50,10 +53,10 @@ export function App() {
     };
   }, []);
   return (
-    <div className="flex h-full flex-col bg-app text-fg">
+    <div className="flex h-full flex-col bg-app text-fg" data-presentation={presentation ? "true" : "false"}>
       <header className="flex items-center gap-4 border-b border-line bg-panel px-4 py-2">
-        <a href="#/" className="text-base font-semibold">AeroTunnel</a>
-        <nav className="flex gap-1" aria-label="Екрани">
+        <a href="#/" data-hide-in-presentation className="text-base font-semibold">AeroTunnel</a>
+        <nav data-hide-in-presentation className="flex gap-1" aria-label="Екрани">
           {ROUTES.map((r) => (
             <a
               key={r.path}
@@ -67,15 +70,25 @@ export function App() {
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-3">
-          <AccuracyBadge kind={kind === "tauri" ? "tauri" : "wasm"} />
+          <span data-hide-in-presentation><AccuracyBadge kind={kind === "tauri" ? "tauri" : "wasm"} /></span>
           <Button
+            data-testid="presentation-toggle"
+            variant="ghost"
+            aria-pressed={presentation}
+            title="Режим презентації (P): без панелей, крупні лічильники, світла тема"
+            onClick={togglePresentation}
+          >
+            {presentation ? "✕ Вийти з презентації" : "▶ Презентація"}
+          </Button>
+          <Button
+            data-hide-in-presentation
             data-testid="theme-toggle"
             variant="ghost"
             aria-pressed={theme === "light"}
             title="Світла тема для презентації"
             onClick={toggle}
           >
-            {theme === "dark" ? "☀ Презентація" : "☾ Темна"}
+            {theme === "dark" ? "☀ Світла" : "☾ Темна"}
           </Button>
         </div>
       </header>

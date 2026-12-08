@@ -139,7 +139,7 @@ pub struct SliceRequestDto {
     /// "xy" | "xz" | "yz"
     pub axis: String,
     pub index: u32,
-    /// "speed" | "ux" | "uy" | "uz" | "cp" | "vorticity"
+    /// "speed" | "ux" | "uy" | "uz" | "cp" | "vorticity" | "vorticityN"
     pub field: String,
 }
 
@@ -276,6 +276,7 @@ pub fn field_code(f: SliceField) -> u8 {
         SliceField::Uz => 3,
         SliceField::Cp => 4,
         SliceField::Vorticity => 5,
+        SliceField::VorticityNormal => 6,
     }
 }
 
@@ -297,7 +298,7 @@ pub struct SliceMeta {
 ///  0    4    magic   = "ASLC"
 ///  4    2    version = 2
 ///  6    1    axis    0=xy 1=xz 2=yz
-///  7    1    field   0=speed 1=ux 2=uy 3=uz 4=cp 5=vorticity
+///  7    1    field   0=speed 1=ux 2=uy 3=uz 4=cp 5=vorticity 6=vorticityN
 ///  8    1    dtype   0=f32 1=f16
 ///  9    3    reserved = 0
 /// 12    4    index   (u32, комірка вздовж нормалі площини)

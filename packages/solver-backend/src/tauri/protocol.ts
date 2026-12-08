@@ -9,7 +9,7 @@ export const PARTICLE_VERSION = 1;
 export const PARTICLE_HEADER_LEN = 24;
 
 const AXES: SliceAxis[] = ["xy", "xz", "yz"];
-const FIELDS: SliceField[] = ["speed", "ux", "uy", "uz", "cp", "vorticity"];
+const FIELDS: SliceField[] = ["speed", "ux", "uy", "uz", "cp", "vorticity", "vorticityN"];
 
 /** ASLC v2 -> кадр. `data` — view на той самий ArrayBuffer (без копіювання). */
 export function parseSlice(buf: ArrayBuffer): SliceFrame {

@@ -25,8 +25,16 @@ interface Core {
 type StateEvent =
   | {
       state: "ready"; nx: number; ny: number; nz: number; allocatedBytes: number; placementScale?: number;
+      warnings?: string[];
     }
   | { state: "running" | "paused" | "error" | "disposed" };
+
+/** `sim://stats`: скаляри ядра; `reCell`/`trtRisk` відсутні у старих збірках оболонки. */
+type StatsEvent = Omit<Scalars, "reCell" | "trtRisk"> & Partial<Pick<Scalars, "reCell" | "trtRisk">>;
+
+export function scalarsFromEvent(e: StatsEvent): Scalars {
+  return { ...e, reCell: e.reCell ?? 0, trtRisk: e.trtRisk ?? false };
+}
 
 interface GeometryInfoDto {
   triangles: number; aabbMin: [number, number, number]; aabbMax: [number, number, number]; size: [number, number, number];
@@ -80,7 +88,7 @@ export class TauriBackend implements SolverBackend {
     this.core ??= (async (): Promise<Core> => {
       const [api, ev] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]);
       this.unlisten.push(
-        await ev.listen<Scalars>("sim://stats", (e) => this.scalars.emit(e.payload)),
+        await ev.listen<StatsEvent>("sim://stats", (e) => this.scalars.emit(scalarsFromEvent(e.payload))),
         await ev.listen<{ kind: string; message: string }>("sim://error", (e) => this.handleError(parseSolverError(e.payload))),
         await ev.listen<StateEvent>("sim://state", (e) => this.onState(e.payload)),
       );
@@ -105,6 +113,7 @@ export class TauriBackend implements SolverBackend {
         this.pendingInit?.resolve({
           nx: s.nx, ny: s.ny, nz: s.nz, memoryBytes: s.allocatedBytes,
           ...(s.placementScale !== undefined ? { placementScale: s.placementScale } : {}),
+          warnings: s.warnings ?? [],
         });
         this.pendingInit = null;
         // Застосувати запити, зроблені до init (нативний потік стартує з xy/z=nz/2/speed).
@@ -165,6 +174,10 @@ export class TauriBackend implements SolverBackend {
     if (opts.format) headers["x-format"] = opts.format;
     const dto = await this.call<GeometryInfoDto>("load_geometry_bytes", new Uint8Array(data), { headers });
     return geometryInfoFromDto(dto);
+  }
+
+  takeDisplayMesh(): Float32Array | null {
+    return null; // нативна геометрія лишається в Rust; UI розбирає модель для відображення окремо
   }
 
   releaseGeometry(): void {

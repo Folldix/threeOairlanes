@@ -21,7 +21,7 @@
 //!   комірки з локальним `|u|/ν > 7`.
 //! * `warnings(): string[]` — нефатальні попередження конфігурації (напр. `Re_cell > 7`);
 //!   `reCell(): number` — коміркове число Рейнольдса за поточною швидкістю входу.
-//! * `async slice({axis: "xy"|"xz"|"yz", index: number, field: "speed"|"ux"|"uy"|"uz"|"cp"|"vorticity"})
+//! * `async slice({axis: "xy"|"xz"|"yz", index: number, field: "speed"|"ux"|"uy"|"uz"|"cp"|"vorticity"|"vorticityN"})
 //!   : Promise<Float32Array | Uint16Array>` — `Uint16Array` (сирі біти IEEE half), якщо
 //!   `sliceFormat: "f16"`. Розмір `sliceDims(axis)`, індекс `ox + w*oy`.
 //! * `advectParticles(steps: number): void`, `async particles(maxCount?: number): Promise<Float32Array>`
@@ -40,7 +40,7 @@
 //! * `Geometry.zUpToYUp()`, `Geometry.place(lengthCells, cx, cy, cz): number` (масштаб),
 //!   `Geometry.rotateForAngles(alphaDeg, betaDeg)` (поворот моделі, еквівалентний кутам потоку),
 //!   `Geometry.voxelize(nx, ny, nz): Uint8Array` (маска для `Solver.init`),
-//!   `Geometry.triangleCount()`.
+//!   `Geometry.triangleCount()`, `Geometry.positions(): Float32Array` (вершини, 9 float на трикутник).
 //!
 //! Помилки — `Error` з повідомленням `[Kind] текст`; `Kind` — один із
 //! `AdapterUnavailable | DeviceRequest | DeviceLost | Gpu | OutOfMemory | InvalidConfig |
@@ -462,6 +462,14 @@ impl Geometry {
     #[wasm_bindgen(js_name = triangleCount)]
     pub fn triangle_count(&self) -> u32 {
         self.mesh.triangle_count() as u32
+    }
+
+    /// Позиції вершин у поточному стані (після `zUpToYUp`/`place`): `Float32Array` довжини
+    /// `9 * triangleCount()`, трикутники без індексації `[x0,y0,z0, x1,y1,z1, x2,y2,z2, ...]`.
+    /// Для відображення: воркер віддає масив main-потоку як Transferable (без другого парсингу).
+    pub fn positions(&self) -> Float32Array {
+        let flat: Vec<f32> = self.mesh.vertices.iter().flatten().copied().collect();
+        Float32Array::from(flat.as_slice())
     }
 
     /// Z-up (CAD) -> Y-up: `(x, y, z) -> (x, z, -y)`.

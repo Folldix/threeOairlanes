@@ -87,6 +87,38 @@ export const TAU_MIN_SIM = TAU_WARN;
 /** Допустиме відносне відхилення ефективного Re від фізичного без попередження. */
 export const RE_MISMATCH_TOL = 0.02;
 
+/** Поріг коміркового Re, вище якого TRT-колізія ризикує втратити стабільність (збігається з ядром). */
+export const RE_CELL_TRT_LIMIT = 7;
+
+/** Коміркове число Рейнольдса `Re_cell = |u|/ν` у решітці (u, ν — решіткові одиниці). */
+export function cellReynolds(uLat: number, nuLat: number): number {
+  if (!(nuLat > 0) || !Number.isFinite(uLat)) return Infinity;
+  return Math.abs(uLat) / nuLat;
+}
+
+/** `true`, якщо `Re_cell` перевищує поріг TRT (строго більше). */
+export function isTrtRisk(reCell: number, limit = RE_CELL_TRT_LIMIT): boolean {
+  return reCell > limit;
+}
+
+/** Відносне відхилення ефективного Re від фізичного (0 — збігаються). */
+export function reMismatchRatio(rePhysical: number, reEffective: number): number {
+  if (!(rePhysical > 0) || !Number.isFinite(reEffective)) return 0;
+  return Math.abs(reEffective - rePhysical) / rePhysical;
+}
+
+/** Попередження про ризик TRT (або `null`). */
+export function trtRiskIssue(reCell: number): Issue | null {
+  if (!isTrtRisk(reCell)) return null;
+  return {
+    severity: "warning",
+    path: "solver.re_cell",
+    message:
+      `Коміркове Re = ${reCell.toFixed(1)} > ${RE_CELL_TRT_LIMIT}: ризик нестабільності TRT. ` +
+      `Збільште роздільність сітки, зменште швидкість або відкрийте кейс у десктопі.`,
+  };
+}
+
 /** Решіткове Re = u_lat * L_cells / nu_lat. */
 export function latticeReynolds(uLat: number, lengthCells: number, nuLat: number): number {
   return (uLat * lengthCells) / nuLat;

@@ -13,6 +13,7 @@ import {
   hasErrors,
   latticeReynolds,
   latticeVelocity,
+  cellReynolds,
   machLattice,
   meshCase,
   meshInfoFromGeometry,
@@ -29,7 +30,10 @@ import {
   type TunnelOptions,
 } from "@aero-tunnel/domain";
 import type { CaseCreate } from "@aero-tunnel/api-client/types";
-import { defaultFieldScale, loadModelGeometry, type FieldKind, type FieldScale, type ModelFormat, type ModelGeometry } from "@aero-tunnel/render";
+import {
+  defaultFieldScale, displayModelFromPositions, loadDisplayModel,
+  type DisplayModel, type FieldKind, type FieldScale, type ModelFormat,
+} from "@aero-tunnel/render";
 import {
   createBackend,
   detectBackendKind,
@@ -60,8 +64,8 @@ export interface LocalModel {
   bytes: ArrayBuffer;
   /** `geometryInfo` ядра (одиниці моделі). */
   info: GeometryInfo;
-  /** Геометрія для відображення (головний потік, лише рендер). */
-  display: ModelGeometry;
+  /** Спільна одинична геометрія для відображення (кеш за вмістом файлу і zUp; розміщується трансформацією меша). */
+  display: DisplayModel;
   /** Фізична довжина вздовж потоку, м. */
   lengthM: number;
 }
@@ -107,6 +111,8 @@ export interface SimState {
   caps: BackendCapabilities | null;
   geometryBusy: boolean;
   memoryBytes: number;
+  /** Нефатальні попередження ядра з останнього `init` (напр. Re_cell > 7). */
+  warnings: string[];
 
   sliceReq: SliceRequest;
   sliceVisible: boolean;
@@ -157,6 +163,30 @@ const prefersReducedMotion = (): boolean =>
   typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const MAX_HISTORY = 4000;
+
+/** Кеш геометрій для відображення: ключ — довжина + FNV-1a голови/хвоста файлу + формат + zUp. */
+const displayCache = new Map<string, DisplayModel>();
+const DISPLAY_CACHE_MAX = 6;
+
+function modelKey(bytes: ArrayBuffer, format: ModelFormat, zUp: boolean): string {
+  const u = new Uint8Array(bytes);
+  const span = 1 << 16;
+  let h = 0x811c9dc5;
+  const mix = (from: number, to: number): void => {
+    for (let i = from; i < to; i++) h = Math.imul(h ^ u[i]!, 0x01000193) >>> 0;
+  };
+  mix(0, Math.min(u.length, span));
+  mix(Math.max(span, u.length - span), u.length);
+  return `${format}:${zUp ? "z" : "y"}:${u.length}:${h.toString(16)}`;
+}
+
+function cacheDisplay(key: string, m: DisplayModel): void {
+  displayCache.set(key, m);
+  if (displayCache.size > DISPLAY_CACHE_MAX) {
+    const oldest = displayCache.keys().next().value;
+    if (oldest !== undefined) displayCache.delete(oldest); // спільна геометрія може ще використовуватись -> GC, без dispose()
+  }
+}
 
 /**
  * Дев/тестовий хук: `globalThis.__AERO_MAX_CELLS__` (ставиться з `?maxCells=` у dev-збірці веб-клієнта
@@ -254,7 +284,7 @@ export const useSimStore = create<SimState>((set, get) => {
       const kind = detectBackendKind();
       lastSlice = null;
       lastParticles = null;
-      set({ notices: [], error: null, scalars: null, history: [], backendKind: kind });
+      set({ notices: [], error: null, scalars: null, history: [], warnings: [], backendKind: kind });
       refresh({}, false);
       const plan = get().planPreview;
       if (hasErrors(plan.issues)) return false;
@@ -273,7 +303,7 @@ export const useSimStore = create<SimState>((set, get) => {
         b.setParticles({ enabled: get().particlesEnabled });
         const info = await b.init({ config: plan.config, obstacle: plan.obstacle });
         if (backend !== b) return false;
-        set({ plan, needsInit: false, memoryBytes: info.memoryBytes });
+        set({ plan, needsInit: false, memoryBytes: info.memoryBytes, warnings: info.warnings ?? [] });
         return true;
       } catch (e) {
         if (backend === b) set({ status: "error", error: parseSolverError(e) });
@@ -289,11 +319,17 @@ export const useSimStore = create<SimState>((set, get) => {
     set({ geometryBusy: true, error: null });
     try {
       const b = ensureBackend();
-      // Парсинг/аналіз — у воркері (WASM); для відображення — окремий розбір у three (копія буфера).
-      const [info, display] = await Promise.all([
-        b.loadGeometry(bytes.slice(0), { format, zUp }),
-        loadModelGeometry(bytes.slice(0), format),
-      ]);
+      // Єдиний парсинг — у воркері (WASM): інформація + позиції вершин (Transferable). Кеш за вмістом файлу.
+      const key = modelKey(bytes, format, zUp);
+      const cached = displayCache.get(key);
+      const info = await b.loadGeometry(bytes.slice(0), { format, zUp, displayMesh: !cached });
+      let display = cached;
+      if (!display) {
+        const positions = b.takeDisplayMesh();
+        // десктоп: нативний бекенд не віддає меш -> розбір three-лоадером (лише при завантаженні файлу)
+        display = positions ? displayModelFromPositions(positions) : await loadDisplayModel(bytes.slice(0), format, zUp);
+        cacheDisplay(key, display);
+      }
       const id = ++modelSeq;
       geometryLoadedFor = { b, modelId: id, zUp };
       const len = lengthM ?? guessModelLengthM(info.size[0]);
@@ -336,6 +372,7 @@ export const useSimStore = create<SimState>((set, get) => {
     caps: null,
     geometryBusy: false,
     memoryBytes: 0,
+    warnings: [],
     sliceReq: initialSlice,
     sliceVisible: true,
     particlesEnabled: !reduced,
@@ -549,7 +586,7 @@ export const useSimStore = create<SimState>((set, get) => {
 export function fieldScaleFor(field: FieldKind, charLengthCells: number, uLat: number): FieldScale {
   const s = defaultFieldScale(field, 1);
   const inv = uLat > 0 ? 1 / uLat : 1;
-  return { ...s, scale: field === "cp" ? 1 : field === "vorticity" ? charLengthCells * inv : inv };
+  return { ...s, scale: field === "cp" ? 1 : field === "vorticity" || field === "vorticityN" ? charLengthCells * inv : inv };
 }
 
 export interface LiveMetrics {
@@ -560,6 +597,8 @@ export interface LiveMetrics {
   ma: number;
   uLat: number;
   tau: number;
+  /** Коміркове Re = u_lat/nu_lat (поріг TRT = 7). */
+  reCell: number;
   /** Макс. фізична швидкість для слайдера (за ліміту ядра при зафіксованих dt, dx). */
   velocityMax: number;
 }
@@ -578,6 +617,7 @@ export function liveMetrics(s: Pick<SimState, "caseDef" | "plan" | "planPreview"
     ma: machLattice(uLat),
     uLat,
     tau: m.tau,
+    reCell: cellReynolds(uLat, m.nuLat),
     velocityMax: physicalVelocity(U_LAT_MAX * 0.8, m.dt, m.dx),
   };
 }

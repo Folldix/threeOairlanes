@@ -25,7 +25,8 @@ export type ToWorker =
 
 /** worker -> main */
 export type FromWorker =
-  | { type: "geometryLoaded"; reqId: number; info: GeometryInfo }
+  // positions — Transferable ArrayBuffer Float32Array (9 float на трикутник, Y-up), лише з `displayMesh: true`
+  | { type: "geometryLoaded"; reqId: number; info: GeometryInfo; positions?: ArrayBuffer }
   | { type: "ready"; reqId: number; info: SolverInfo }
   | { type: "status"; status: BackendStatus }
   | { type: "scalars"; scalars: Scalars }

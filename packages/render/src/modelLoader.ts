@@ -66,6 +66,46 @@ export function placeModelGeometry(src: THREE.BufferGeometry, p: PlacementSpec):
   return { geometry: g, scale };
 }
 
+/** Одинична (кешована) геометрія для відображення: центр AABB у початку, нормалі пораховано один раз. */
+export interface DisplayModel {
+  geometry: THREE.BufferGeometry;
+  /** Розмір AABB (одиниці моделі, Y-up) — для масштабу довжини вздовж x. */
+  size: [number, number, number];
+}
+
+const Z_UP_TO_Y_UP = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
+
+function finishDisplay(g: THREE.BufferGeometry): DisplayModel {
+  g.computeBoundingBox();
+  const bb = g.boundingBox!;
+  const size = bb.getSize(new THREE.Vector3());
+  const c = bb.getCenter(new THREE.Vector3());
+  g.translate(-c.x, -c.y, -c.z);
+  g.computeVertexNormals();
+  g.computeBoundingSphere();
+  return { geometry: g, size: [size.x, size.y, size.z] };
+}
+
+/** З позицій воркера (Y-up, 9 float на трикутник; масив переходить у власність геометрії). */
+export function displayModelFromPositions(positions: Float32Array): DisplayModel {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  return finishDisplay(g);
+}
+
+/** Запасний шлях (десктоп): розбір three-лоадером; `zUp` дзеркалить `zUpToYUp` ядра. */
+export async function loadDisplayModel(bytes: ArrayBuffer, format: ModelFormat, zUp: boolean): Promise<DisplayModel> {
+  const g = await loadModelGeometry(bytes, format);
+  if (zUp) g.applyMatrix4(Z_UP_TO_Y_UP);
+  return finishDisplay(g);
+}
+
+/** Масштаб і центр розміщення одиничної геометрії (дзеркалить `place` ядра). */
+export function displayPlacement(m: DisplayModel, p: { lengthCells: number; center: [number, number, number] }): { scale: number; position: [number, number, number] } {
+  const sx = m.size[0];
+  return { scale: sx > 0 ? p.lengthCells / sx : 1, position: [p.center[0], p.center[1], p.center[2]] };
+}
+
 export interface CpSurface {
   mesh: THREE.Mesh;
   /** Діапазон Cp з `extras.cp_range` або min/max атрибута. */

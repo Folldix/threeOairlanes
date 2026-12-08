@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useSimStore } from "./store";
+import { usePresentationStore } from "./presentation";
 import { useViewStore } from "./viewRegistry";
 
 const isTyping = (t: EventTarget | null): boolean => {
@@ -7,7 +8,22 @@ const isTyping = (t: EventTarget | null): boolean => {
   return t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName);
 };
 
-/** Пробіл — старт/пауза, R — скидання, 1–4 — ракурси камери. Не спрацьовує у полях вводу. */
+/** P — режим презентації (глобально; не спрацьовує у полях вводу). */
+export function usePresentationHotkey(): void {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
+      if (["p", "P", "з", "З"].includes(e.key)) {
+        e.preventDefault();
+        usePresentationStore.getState().toggle();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+}
+
+/** Пробіл — старт/пауза, R — скидання, 1–4 — ракурси камери (P — презентація: `usePresentationHotkey`). Не спрацьовує у полях вводу. */
 export function useHotkeys(enabled = true): void {
   useEffect(() => {
     if (!enabled) return;

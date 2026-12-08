@@ -16,8 +16,12 @@ export interface TunnelDims { nx: number; ny: number; nz: number }
 export type ModelSpec =
   | { kind: "sphere"; cx: number; cy: number; cz: number; r: number }
   | { kind: "cylinder"; cx: number; cy: number; r: number; z0: number; z1: number }
-  /** Геометрія вже в комірках (див. `placeModelGeometry`). */
-  | { kind: "mesh"; geometry: THREE.BufferGeometry };
+  /**
+   * Геометрія вже в комірках (див. `placeModelGeometry`), або — з `scale`/`position` — спільна одинична геометрія
+   * (центр у початку), розміщена трансформацією меша: зміна швидкості/сітки не перевантажує вершини.
+   * `shared: true` — в'юпорт не звільняє геометрію (належить кешу).
+   */
+  | { kind: "mesh"; geometry: THREE.BufferGeometry; scale?: number; position?: [number, number, number]; shared?: boolean };
 
 export interface CameraState {
   position: [number, number, number];
@@ -81,7 +85,7 @@ void main() {
 const dispose = (o: THREE.Object3D): void => {
   o.traverse((c) => {
     const m = c as THREE.Mesh;
-    m.geometry?.dispose();
+    if (!m.userData["sharedGeometry"]) m.geometry?.dispose();
     const mat = m.material as THREE.Material | THREE.Material[] | undefined;
     if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
     else mat?.dispose();
@@ -264,8 +268,15 @@ export class WindTunnelViewport {
         this.modelCenter.set(m.cx, m.cy, (m.z0 + m.z1) / 2);
       } else {
         mesh = new THREE.Mesh(m.geometry, mat);
-        m.geometry.computeBoundingBox();
-        m.geometry.boundingBox!.getCenter(this.modelCenter);
+        if (m.shared) mesh.userData["sharedGeometry"] = true;
+        if (m.scale !== undefined) mesh.scale.setScalar(m.scale);
+        if (m.position) {
+          mesh.position.set(...m.position);
+          this.modelCenter.set(...m.position);
+        } else {
+          m.geometry.computeBoundingBox();
+          m.geometry.boundingBox!.getCenter(this.modelCenter);
+        }
       }
       this.modelGroup.add(mesh);
     } else {

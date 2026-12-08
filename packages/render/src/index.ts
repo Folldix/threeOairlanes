@@ -7,6 +7,7 @@ export {
   defaultFieldScale, viridisCssGradient, type ColormapName, type FieldKind, type FieldScale,
 } from "./colormap";
 export {
-  loadCpSurface, loadModelGeometry, placeModelGeometry, type CpSurface, type ModelFormat, type PlacementSpec,
+  displayModelFromPositions, displayPlacement, loadCpSurface, loadDisplayModel, loadModelGeometry, placeModelGeometry,
+  type CpSurface, type DisplayModel, type ModelFormat, type PlacementSpec,
 } from "./modelLoader";
 export type { BufferGeometry as ModelGeometry, Object3D as SceneObject } from "three";

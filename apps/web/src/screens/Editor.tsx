@@ -22,7 +22,7 @@ export function EditorScreen() {
 
   return (
     <div className="flex h-full">
-      <aside className="flex w-80 shrink-0 flex-col gap-3 overflow-y-auto border-r border-line bg-panel p-3" data-testid="sidebar">
+      <aside data-hide-in-presentation className="flex w-80 shrink-0 flex-col gap-3 overflow-y-auto border-r border-line bg-panel p-3" data-testid="sidebar">
         {kind === "wasm" && !webgpu && (
           <Alert kind="error" testId="webgpu-alert">WebGPU недоступний. Потрібен Chrome/Edge 113+ або <a className="underline" href="#/desktop">десктоп</a>.</Alert>
         )}
@@ -39,7 +39,7 @@ export function EditorScreen() {
           <RunControls />
           {kind === "tauri" && <ProjectButtons />}
           {geometryBusy && <span className="text-xs text-muted">Обробка моделі у воркері…</span>}
-          <span className="ml-auto hidden text-xs text-muted lg:block">Пробіл — старт/пауза · R — скинути · 1–4 — ракурси</span>
+          <span className="ml-auto hidden text-xs text-muted lg:block">Пробіл — старт/пауза · R — скинути · 1–4 — ракурси · P — презентація</span>
         </div>
         <div className="min-h-0 flex-1">
           <ViewportCanvas />
