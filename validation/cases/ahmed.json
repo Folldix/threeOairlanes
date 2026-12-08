@@ -1,0 +1,95 @@
+{
+ "case": "ahmed",
+ "title": "Ahmed body (25° і 35°): smoke + якісне порівняння",
+ "description": "Тіло Ахмеда L = 1044, H = 288, W = 389 мм (радіус носа 100 мм, скіс 222 мм), без стійок і ґрунту, у центрі домену 10L × 2.7L × 2.7L. Експеримент Ahmed 1984: Re = 4.29·10⁶ — LBM на нашій сітці (48 комірок/L, Re = 100) цього Re не досягає, тому порівняння якісне; критерії — стабільність, Cd > 0, симетрія.",
+ "sources": {
+  "Ahmed1984": "Ahmed S.R., Ramm G., Faltin G. Some salient features of the time-averaged ground vehicle wake. SAE Paper 840300 (1984): Cd ≈ 0.285 (скіс 25°), ≈ 0.26 (35°)"
+ },
+ "runs": [
+  {
+   "id": "ahmed_25_re100",
+   "geometry": "ahmed",
+   "re": 100,
+   "length_cells": 48,
+   "grid": [
+    480,
+    128,
+    128
+   ],
+   "center": [
+    144,
+    64,
+    64
+   ],
+   "slant_deg": 25,
+   "steps": 12000
+  },
+  {
+   "id": "ahmed_35_re100",
+   "geometry": "ahmed",
+   "re": 100,
+   "length_cells": 48,
+   "grid": [
+    480,
+    128,
+    128
+   ],
+   "center": [
+    144,
+    64,
+    64
+   ],
+   "slant_deg": 35,
+   "steps": 12000
+  }
+ ],
+ "references": [
+  {
+   "run": "ahmed_25_re100",
+   "metric": "cd",
+   "value": 0.285,
+   "tol_rel": 0.5,
+   "gate": false,
+   "source": "Ahmed1984",
+   "note": "Re = 4.29·10⁶, зі стійками. LBM при Re = 100 і без стійок/землі — лише якісне порівняння, збігу не очікується."
+  },
+  {
+   "run": "ahmed_35_re100",
+   "metric": "cd",
+   "value": 0.26,
+   "tol_rel": 0.5,
+   "gate": false,
+   "source": "Ahmed1984",
+   "note": "те саме"
+  }
+ ],
+ "checks": [
+  {
+   "check": "status_ok",
+   "runs": [
+    "ahmed_25_re100",
+    "ahmed_35_re100"
+   ],
+   "label": "Стабільність (smoke)"
+  },
+  {
+   "check": "positive",
+   "runs": [
+    "ahmed_25_re100",
+    "ahmed_35_re100"
+   ],
+   "metric": "cd",
+   "label": "Cd > 0"
+  },
+  {
+   "check": "abs_lt",
+   "runs": [
+    "ahmed_25_re100",
+    "ahmed_35_re100"
+   ],
+   "metric": "cs",
+   "limit": 0.05,
+   "label": "|Cs| < 0.05 (симетрія)"
+  }
+ ]
+}

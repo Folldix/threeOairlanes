@@ -1,0 +1,135 @@
+{
+ "case": "sphere",
+ "title": "Сфера: Cd(Re)",
+ "description": "Необмежена сфера, Re = U·D/ν = 20, 100, 300. Домен 10–12 D вздовж потоку, блокування ≈ 3 % (вільне ковзання на стінках); сфера — вокселізація UV-сітки. Re = 300 вимагає D = 40 комірок (≈ 5.8 ГБ VRAM, ≈ 7 хв на RTX 4050): при D ≤ 30 і τ ≈ 0.52 TRT розходиться (розгін швидкості входу не рятує) (див. README, «Обмеження»).",
+ "sources": {
+  "CGW": "Clift R., Grace J.R., Weber M.E. Bubbles, Drops and Particles (1978), стандартна кореляція Cd(Re) для твердої сфери",
+  "SN": "Schiller L., Naumann A. (1935), Cd = 24/Re·(1 + 0.15·Re^0.687)"
+ },
+ "runs": [
+  {
+   "id": "sphere_re20",
+   "geometry": "sphere",
+   "re": 20,
+   "length_cells": 16,
+   "grid": [
+    160,
+    80,
+    80
+   ],
+   "center": [
+    48,
+    40,
+    40
+   ],
+   "steps": 10000
+  },
+  {
+   "id": "sphere_re100",
+   "geometry": "sphere",
+   "re": 100,
+   "length_cells": 20,
+   "grid": [
+    192,
+    96,
+    96
+   ],
+   "center": [
+    56,
+    48,
+    48
+   ],
+   "steps": 16000
+  },
+  {
+   "id": "sphere_re300",
+   "geometry": "sphere",
+   "re": 300,
+   "length_cells": 40,
+   "grid": [
+    480,
+    200,
+    200
+   ],
+   "center": [
+    120,
+    100,
+    100
+   ],
+   "steps": 8000,
+   "ramp_steps": 3000
+  }
+ ],
+ "references": [
+  {
+   "run": "sphere_re20",
+   "metric": "cd",
+   "value": 2.735,
+   "tol_rel": 0.15,
+   "gate": true,
+   "source": "CGW",
+   "note": "Schiller–Naumann дає 2.61 (відхилення LBM +14 %)."
+  },
+  {
+   "run": "sphere_re100",
+   "metric": "cd",
+   "value": 1.087,
+   "tol_rel": 0.15,
+   "gate": true,
+   "source": "CGW",
+   "note": "Schiller–Naumann: 1.092."
+  },
+  {
+   "run": "sphere_re300",
+   "metric": "cd",
+   "value": 0.653,
+   "tol_rel": 0.2,
+   "gate": true,
+   "source": "CGW",
+   "note": "Schiller–Naumann: 0.684. Після Re ≈ 275 слід нестаціонарний, середнє по хвосту (кроки 5000–8000) ще не повністю усталене."
+  }
+ ],
+ "checks": [
+  {
+   "check": "status_ok",
+   "runs": [
+    "sphere_re20",
+    "sphere_re100",
+    "sphere_re300"
+   ],
+   "label": "Стабільність (без NaN/Diverged)"
+  },
+  {
+   "check": "abs_lt",
+   "runs": [
+    "sphere_re20",
+    "sphere_re100",
+    "sphere_re300"
+   ],
+   "metric": "cl",
+   "limit": 0.02,
+   "label": "Осесиметрія: |Cl| < 0.02"
+  },
+  {
+   "check": "abs_lt",
+   "runs": [
+    "sphere_re20",
+    "sphere_re100",
+    "sphere_re300"
+   ],
+   "metric": "cs",
+   "limit": 0.02,
+   "label": "Осесиметрія: |Cs| < 0.02"
+  },
+  {
+   "check": "monotonic_increasing",
+   "runs": [
+    "sphere_re300",
+    "sphere_re100",
+    "sphere_re20"
+   ],
+   "metric": "cd",
+   "label": "Cd зростає зі зменшенням Re"
+  }
+ ]
+}

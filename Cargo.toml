@@ -5,6 +5,7 @@ members = [
     "crates/geometry",
     "crates/solver-core",
     "crates/solver-wasm",
+    "validation/runner",
     "apps/desktop/src-tauri",
 ]
 

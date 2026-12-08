@@ -6,15 +6,17 @@
   "packageManager": "pnpm@12.26.0",
   "scripts": {
     "lint": "eslint .",
-    "typecheck": "pnpm -r --workspace-concurrency=1 typecheck",
+    "typecheck": "pnpm -r --workspace-concurrency=1 typecheck && tsc -p e2e",
     "test": "pnpm -r --if-present test",
     "build": "pnpm --filter @aero-tunnel/web build",
     "build:wasm": "node scripts/build-wasm.mjs",
     "gen:api": "pnpm --filter @aero-tunnel/api-client gen:api",
-    "dev": "pnpm --filter @aero-tunnel/web dev"
+    "dev": "pnpm --filter @aero-tunnel/web dev",
+    "e2e": "playwright test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.11",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
