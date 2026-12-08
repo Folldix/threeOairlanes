@@ -15,10 +15,42 @@ pub enum GeometryError {
     },
     #[error("STL: некоректний ASCII-запис: {0}")]
     StlAscii(String),
-    #[error("STL: сітка не містить трикутників")]
+    #[error("OBJ: рядок {line}: {msg}")]
+    Obj { line: usize, msg: String },
+    #[error("GLB: {0}")]
+    Glb(String),
+    #[error("невідомий або непідтримуваний формат геометрії: {0}")]
+    UnsupportedFormat(String),
+    #[error("сітка не містить трикутників")]
     EmptyMesh,
-    #[error("STL: нескінченні або NaN-координати у вершині {0}")]
+    #[error("нескінченні або NaN-координати у вершині {0}")]
     NonFiniteVertex(usize),
+    #[error("вироджена геометрія: {0}")]
+    Degenerate(String),
     #[error("некоректна сітка вокселізації: {0}")]
     InvalidGrid(String),
+    #[error("сітка {cells} комірок перевищує ліміт {limit}")]
+    GridTooLarge { cells: u64, limit: u64 },
+    #[error("недостатньо пам'яті для маски на {0} байт")]
+    OutOfMemory(u64),
+}
+
+impl GeometryError {
+    /// Стабільний машиночитний код варіанта (для UI/IPC).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            GeometryError::StlTooShort(_)
+            | GeometryError::StlSizeMismatch { .. }
+            | GeometryError::StlAscii(_) => "Stl",
+            GeometryError::Obj { .. } => "Obj",
+            GeometryError::Glb(_) => "Glb",
+            GeometryError::UnsupportedFormat(_) => "UnsupportedFormat",
+            GeometryError::EmptyMesh => "EmptyMesh",
+            GeometryError::NonFiniteVertex(_) => "NonFiniteVertex",
+            GeometryError::Degenerate(_) => "Degenerate",
+            GeometryError::InvalidGrid(_) => "InvalidGrid",
+            GeometryError::GridTooLarge { .. } => "GridTooLarge",
+            GeometryError::OutOfMemory(_) => "OutOfMemory",
+        }
+    }
 }

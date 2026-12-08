@@ -15,6 +15,9 @@ pub enum SolverError {
     /// Помилка валідації GPU (шейдер, буфер, пайплайн).
     #[error("помилка GPU: {0}")]
     Gpu(String),
+    /// Недостатньо відеопам'яті для сітки/буферів.
+    #[error("недостатньо відеопам'яті: {0}")]
+    OutOfMemory(String),
     /// Некоректна конфігурація.
     #[error("некоректна конфігурація: {0}")]
     InvalidConfig(String),
@@ -40,6 +43,7 @@ impl SolverError {
             SolverError::DeviceRequest(_) => "DeviceRequest",
             SolverError::DeviceLost(_) => "DeviceLost",
             SolverError::Gpu(_) => "Gpu",
+            SolverError::OutOfMemory(_) => "OutOfMemory",
             SolverError::InvalidConfig(_) => "InvalidConfig",
             SolverError::NonFinite { .. } => "NonFinite",
             SolverError::Diverged { .. } => "Diverged",

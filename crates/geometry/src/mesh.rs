@@ -86,4 +86,55 @@ impl TriMesh {
             }
         }
     }
+
+    /// Зсув так, щоб центр AABB опинився у початку координат.
+    pub fn center_at_origin(&mut self) -> Result<(), GeometryError> {
+        let c = self.aabb()?.center();
+        self.translate([-c[0], -c[1], -c[2]]);
+        Ok(())
+    }
+
+    /// Застосовує лінійне перетворення `v' = M v` (рядкова матриця 3x3).
+    pub fn apply_mat3(&mut self, m: &Mat3) {
+        for v in &mut self.vertices {
+            let (x, y, z) = (v[0], v[1], v[2]);
+            for (r, row) in m.iter().enumerate() {
+                v[r] = row[0] * x + row[1] * y + row[2] * z;
+            }
+        }
+    }
+
+    /// Застосовує афінну матрицю 4x4 у **column-major** порядку (як у glTF).
+    pub fn apply_affine_col_major(&mut self, m: &[[f32; 4]; 4]) {
+        for v in &mut self.vertices {
+            let (x, y, z) = (v[0], v[1], v[2]);
+            for r in 0..3 {
+                v[r] = m[0][r] * x + m[1][r] * y + m[2][r] * z + m[3][r];
+            }
+        }
+    }
+
+    /// Z-up (типово для CAD/STL) -> Y-up: `(x, y, z) -> (x, z, -y)`.
+    pub fn z_up_to_y_up(&mut self) {
+        for v in &mut self.vertices {
+            *v = [v[0], v[2], -v[1]];
+        }
+    }
+
+    /// Підписаний об'єм за теоремою про дивергенцію (додатний для нормалей назовні;
+    /// має сенс лише для замкненої сітки).
+    pub fn signed_volume(&self) -> f64 {
+        let mut vol = 0.0f64;
+        for t in self.triangles() {
+            let a = t[0].map(f64::from);
+            let b = t[1].map(f64::from);
+            let c = t[2].map(f64::from);
+            vol += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+        vol / 6.0
+    }
 }
+
+/// Матриця 3x3 у рядковому порядку: `m[рядок][стовпець]`.
+pub type Mat3 = [[f32; 3]; 3];

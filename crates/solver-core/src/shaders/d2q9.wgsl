@@ -197,8 +197,11 @@ fn force_partials(
         if (lid < s) { sh[lid] = sh[lid] + sh[lid + s]; }
         workgroupBarrier();
     }
-    if (lid == 0u) {
-        partials[wid.x + wid.y * 65535u] = sh[0];
+    // Останній ряд dispatch може містити зайві workgroup-и: індекс поза partials
+    // не записуємо (захист від запису за межі на великих сітках).
+    let pidx = wid.x + wid.y * 65535u;
+    if (lid == 0u && pidx < p.n_partials) {
+        partials[pidx] = sh[0];
     }
 }
 
@@ -279,7 +282,10 @@ fn mass_partials(
         if (lid < s) { sh[lid] = sh[lid] + sh[lid + s]; }
         workgroupBarrier();
     }
-    if (lid == 0u) {
-        partials[wid.x + wid.y * 65535u] = sh[0];
+    // Останній ряд dispatch може містити зайві workgroup-и: індекс поза partials
+    // не записуємо (захист від запису за межі на великих сітках).
+    let pidx = wid.x + wid.y * 65535u;
+    if (lid == 0u && pidx < p.n_partials) {
+        partials[pidx] = sh[0];
     }
 }

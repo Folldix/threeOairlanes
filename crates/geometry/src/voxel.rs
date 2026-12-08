@@ -1,8 +1,51 @@
-//! Вокселізація трикутної сітки на регулярній декартовій сітці (ray-parity
-//! вздовж осі x у центрах комірок).
+//! Вокселізація трикутної сітки на регулярній декартовій сітці: ray-parity
+//! вздовж осі x у центрах комірок (scanline). Трикутники растеризуються у
+//! площині (y,z) за правилом top-left з канонічним порядком ребер (без
+//! подвійного/пропущеного підрахунку на спільних ребрах і вершинах), а центри
+//! колонок зсунуті на ~1e-5 комірки, щоб осьово-вирівняні грані не потрапляли
+//! точно на межу. Нативно шари по `z` обробляються паралельно (rayon).
 
 use crate::error::GeometryError;
 use crate::mesh::TriMesh;
+
+/// Верхня межа кількості комірок маски (захист від переповнення/OOM).
+pub const MAX_VOXEL_CELLS: u64 = 1 << 31;
+
+/// Перевіряє розмір сітки (`checked_mul`, ліміт) ДО будь-якого виділення пам'яті.
+pub fn checked_cells(nx: usize, ny: usize, nz: usize) -> Result<usize, GeometryError> {
+    if nx == 0 || ny == 0 || nz == 0 {
+        return Err(GeometryError::InvalidGrid("нульовий розмір".into()));
+    }
+    let cells = (nx as u64)
+        .checked_mul(ny as u64)
+        .and_then(|v| v.checked_mul(nz as u64))
+        .ok_or(GeometryError::GridTooLarge {
+            cells: u64::MAX,
+            limit: MAX_VOXEL_CELLS,
+        })?;
+    if cells > MAX_VOXEL_CELLS {
+        return Err(GeometryError::GridTooLarge {
+            cells,
+            limit: MAX_VOXEL_CELLS,
+        });
+    }
+    usize::try_from(cells).map_err(|_| GeometryError::GridTooLarge {
+        cells,
+        limit: MAX_VOXEL_CELLS,
+    })
+}
+
+/// Зсув центрів колонок (в одиницях комірки), прибирає виродження на гранях.
+const JITTER_Y: f64 = 1.3e-5;
+const JITTER_Z: f64 = 0.7e-5;
+
+/// Результат вокселізації.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VoxelReport {
+    pub solid_cells: u64,
+    /// Колонки з непарною кількістю перетинів (ознака незамкненої сітки).
+    pub odd_columns: u64,
+}
 
 /// Регулярна сітка в світових координатах.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,13 +83,25 @@ pub struct VoxelGrid {
 }
 
 impl VoxelGrid {
+    /// Лише для малих сіток (може панікувати при переповненні); для довільних
+    /// розмірів використовуйте [`VoxelGrid::try_new`].
     pub fn new(nx: usize, ny: usize, nz: usize) -> Self {
         Self {
             nx,
             ny,
             nz,
-            data: vec![0; nx * ny * nz],
+            data: vec![0; nx.saturating_mul(ny).saturating_mul(nz)],
         }
+    }
+
+    /// Виділяє нульову маску після валідації розміру; не абортить при OOM.
+    pub fn try_new(nx: usize, ny: usize, nz: usize) -> Result<Self, GeometryError> {
+        let n = checked_cells(nx, ny, nz)?;
+        let mut data: Vec<u8> = Vec::new();
+        data.try_reserve_exact(n)
+            .map_err(|_| GeometryError::OutOfMemory(n as u64))?;
+        data.resize(n, 0);
+        Ok(Self { nx, ny, nz, data })
     }
 
     pub fn dims(&self) -> (usize, usize, usize) {
@@ -96,9 +151,18 @@ impl VoxelGrid {
 
 /// Вокселізує замкнену сітку. Комірка суцільна, якщо її центр лежить усередині.
 pub fn voxelize(mesh: &TriMesh, spec: &GridSpec) -> Result<VoxelGrid, GeometryError> {
-    if spec.nx == 0 || spec.ny == 0 || spec.nz == 0 {
-        return Err(GeometryError::InvalidGrid("нульовий розмір".into()));
-    }
+    voxelize_with_report(mesh, spec).map(|(g, _)| g)
+}
+
+type Tri = [[f64; 3]; 3];
+
+/// Як [`voxelize`], додатково повертає [`VoxelReport`].
+pub fn voxelize_with_report(
+    mesh: &TriMesh,
+    spec: &GridSpec,
+) -> Result<(VoxelGrid, VoxelReport), GeometryError> {
+    // 1) Валідація розміру ДО виділення пам'яті.
+    let n = checked_cells(spec.nx, spec.ny, spec.nz)?;
     if !(spec.cell.is_finite() && spec.cell > 0.0) {
         return Err(GeometryError::InvalidGrid(
             "розмір комірки має бути > 0".into(),
@@ -106,87 +170,157 @@ pub fn voxelize(mesh: &TriMesh, spec: &GridSpec) -> Result<VoxelGrid, GeometryEr
     }
     mesh.aabb()?;
     let (nx, ny, nz) = (spec.nx, spec.ny, spec.nz);
-    // Перетин по x для кожної колонки (y,z).
-    let mut cols: Vec<Vec<f32>> = vec![Vec::new(); ny * nz];
     let h = spec.cell;
     let o = spec.origin;
 
-    for tri in mesh.triangles() {
-        // Координати в одиницях комірок.
-        let p: [[f64; 3]; 3] =
-            std::array::from_fn(|i| std::array::from_fn(|a| f64::from((tri[i][a] - o[a]) / h)));
-        let (ymin, ymax) = (
-            p[0][1].min(p[1][1]).min(p[2][1]),
-            p[0][1].max(p[1][1]).max(p[2][1]),
-        );
-        let (zmin, zmax) = (
-            p[0][2].min(p[1][2]).min(p[2][2]),
-            p[0][2].max(p[1][2]).max(p[2][2]),
-        );
-        let j0 = ((ymin - 0.5).ceil().max(0.0)) as usize;
-        let k0 = ((zmin - 0.5).ceil().max(0.0)) as usize;
-        let j1 = (((ymax - 0.5).floor()) as i64).min(ny as i64 - 1);
-        let k1 = (((zmax - 0.5).floor()) as i64).min(nz as i64 - 1);
-        if j1 < 0 || k1 < 0 {
+    // 2) Трикутники в одиницях комірок + розкладання по шарах z.
+    let tris: Vec<Tri> = mesh
+        .triangles()
+        .map(|t| {
+            std::array::from_fn(|i| {
+                std::array::from_fn(|a| f64::from((t[i][a] - o[a]) / h))
+            })
+        })
+        .collect();
+    let mut layers: Vec<Vec<u32>> = vec![Vec::new(); nz];
+    for (ti, p) in tris.iter().enumerate() {
+        let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
+        let zmax = p[0][2].max(p[1][2]).max(p[2][2]);
+        let k0 = (zmin - 1.5).ceil().max(0.0) as usize;
+        let k1 = ((zmax + 0.5).floor() as i64).min(nz as i64 - 1);
+        if k1 < 0 || k0 >= nz {
             continue;
         }
-        // Орієнтована площа трикутника в проєкції на (y,z).
-        let area = edge(&p[0], &p[1], &p[2]);
+        for layer in &mut layers[k0..=(k1 as usize)] {
+            layer.push(ti as u32);
+        }
+    }
+
+    // 3) Шари незалежні -> паралельно (нативно).
+    let mut grid = VoxelGrid::try_new(nx, ny, nz)?;
+    let plane = nx * ny;
+    debug_assert_eq!(plane * nz, n);
+    let odd_total = run_layers(&mut grid.data, plane, &layers, &tris, nx, ny);
+    let report = VoxelReport {
+        solid_cells: grid.count_solid() as u64,
+        odd_columns: odd_total,
+    };
+    Ok((grid, report))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_layers(
+    data: &mut [u8],
+    plane: usize,
+    layers: &[Vec<u32>],
+    tris: &[Tri],
+    nx: usize,
+    ny: usize,
+) -> u64 {
+    use rayon::prelude::*;
+    data.par_chunks_mut(plane)
+        .enumerate()
+        .map(|(k, out)| voxelize_layer(k, &layers[k], tris, nx, ny, out))
+        .sum()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn run_layers(
+    data: &mut [u8],
+    plane: usize,
+    layers: &[Vec<u32>],
+    tris: &[Tri],
+    nx: usize,
+    ny: usize,
+) -> u64 {
+    data.chunks_mut(plane)
+        .enumerate()
+        .map(|(k, out)| voxelize_layer(k, &layers[k], tris, nx, ny, out))
+        .sum()
+}
+
+/// Один шар `z = k`: перетини колонок (y) -> парність -> заповнення. Повертає
+/// кількість колонок з непарною кількістю перетинів.
+fn voxelize_layer(
+    k: usize,
+    layer: &[u32],
+    tris: &[Tri],
+    nx: usize,
+    ny: usize,
+    out: &mut [u8],
+) -> u64 {
+    if layer.is_empty() {
+        return 0;
+    }
+    let mut cols: Vec<Vec<f64>> = vec![Vec::new(); ny];
+    let qz = k as f64 + 0.5 + JITTER_Z;
+    for &ti in layer {
+        let p = &tris[ti as usize];
+        let zmin = p[0][2].min(p[1][2]).min(p[2][2]);
+        let zmax = p[0][2].max(p[1][2]).max(p[2][2]);
+        if qz < zmin || qz > zmax {
+            continue;
+        }
+        let ymin = p[0][1].min(p[1][1]).min(p[2][1]);
+        let ymax = p[0][1].max(p[1][1]).max(p[2][1]);
+        let j0 = (ymin - 0.5 - JITTER_Y).ceil().max(0.0) as usize;
+        let j1 = (((ymax - 0.5 - JITTER_Y).floor()) as i64).min(ny as i64 - 1);
+        if j1 < 0 {
+            continue;
+        }
+        let area = edge(&p[0], &p[1], p[2][1], p[2][2]);
         if area == 0.0 {
             continue;
         }
-        for k in k0..=(k1 as usize) {
-            for j in j0..=(j1 as usize) {
-                let (qy, qz) = (j as f64 + 0.5, k as f64 + 0.5);
-                let w0 = edge2(&p[1], &p[2], qy, qz);
-                let w1 = edge2(&p[2], &p[0], qy, qz);
-                let w2 = edge2(&p[0], &p[1], qy, qz);
-                // Правило вершин, що не допускає подвійного підрахунку на ребрах.
-                if inside(w0, area, &p[1], &p[2])
-                    && inside(w1, area, &p[2], &p[0])
-                    && inside(w2, area, &p[0], &p[1])
-                {
-                    let x = (w0 * p[0][0] + w1 * p[1][0] + w2 * p[2][0]) / area;
-                    cols[j + ny * k].push(x as f32);
-                }
+        for (j, col) in cols.iter_mut().enumerate().take(j1 as usize + 1).skip(j0) {
+            let qy = j as f64 + 0.5 + JITTER_Y;
+            let w0 = edge(&p[1], &p[2], qy, qz);
+            let w1 = edge(&p[2], &p[0], qy, qz);
+            let w2 = edge(&p[0], &p[1], qy, qz);
+            if inside(w0, area, &p[1], &p[2])
+                && inside(w1, area, &p[2], &p[0])
+                && inside(w2, area, &p[0], &p[1])
+            {
+                col.push((w0 * p[0][0] + w1 * p[1][0] + w2 * p[2][0]) / area);
             }
         }
     }
-
-    let mut grid = VoxelGrid::new(nx, ny, nz);
-    for k in 0..nz {
-        for j in 0..ny {
-            let xs = &mut cols[j + ny * k];
-            xs.sort_by(|a, b| a.total_cmp(b));
-            for pair in xs.chunks_exact(2) {
-                // Комірка i має центр i+0.5 у діапазоні [pair0, pair1).
-                let a = ((pair[0] - 0.5).ceil().max(0.0)) as usize;
-                let b = (pair[1] - 0.5).ceil();
-                if b <= 0.0 {
-                    continue;
-                }
-                let b = (b as usize).min(nx);
-                for i in a..b {
-                    grid.set(i, j, k, true);
-                }
+    let mut odd = 0u64;
+    for (j, xs) in cols.iter_mut().enumerate() {
+        if xs.len() % 2 == 1 {
+            odd += 1;
+        }
+        xs.sort_by(|a, b| a.total_cmp(b));
+        let row = &mut out[j * nx..(j + 1) * nx];
+        for pair in xs.chunks_exact(2) {
+            // Центр комірки i = i + 0.5 лежить у [pair0, pair1).
+            let a = (pair[0] - 0.5).ceil().max(0.0) as usize;
+            let b = (pair[1] - 0.5).ceil();
+            if b <= 0.0 {
+                continue;
+            }
+            let b = (b as usize).min(nx);
+            if a < b {
+                row[a..b].fill(1);
             }
         }
     }
-    Ok(grid)
+    odd
 }
 
+/// Знакова площа `(b-a)×(q-a)` у площині (y,z). Для канонічності (точна
+/// антисиметрія між сусідніми трикутниками) ребро обчислюється в лексикографічному
+/// порядку кінців.
 #[inline]
-fn edge(a: &[f64; 3], b: &[f64; 3], c: &[f64; 3]) -> f64 {
-    edge2(a, b, c[1], c[2])
+fn edge(a: &[f64; 3], b: &[f64; 3], qy: f64, qz: f64) -> f64 {
+    if (a[1], a[2]) <= (b[1], b[2]) {
+        (b[1] - a[1]) * (qz - a[2]) - (b[2] - a[2]) * (qy - a[1])
+    } else {
+        -((a[1] - b[1]) * (qz - b[2]) - (a[2] - b[2]) * (qy - b[1]))
+    }
 }
 
-/// Знакова площа (b-a)×(q-a) у площині (y,z).
-#[inline]
-fn edge2(a: &[f64; 3], b: &[f64; 3], qy: f64, qz: f64) -> f64 {
-    (b[1] - a[1]) * (qz - a[2]) - (b[2] - a[2]) * (qy - a[1])
-}
-
-/// Включно/виключно за правилом top-left (спрощено: на нулі — за напрямком ребра).
+/// Включно/виключно за правилом top-left (на нулі — за напрямком ребра).
 #[inline]
 fn inside(w: f64, area: f64, a: &[f64; 3], b: &[f64; 3]) -> bool {
     if w != 0.0 {

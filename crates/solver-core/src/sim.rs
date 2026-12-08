@@ -10,14 +10,14 @@ use crate::config::{Collision, Lattice, SimulationConfig, Stats, YBoundary};
 use crate::error::{Result, SolverError};
 
 const WGSL_D2Q9: &str = include_str!("shaders/d2q9.wgsl");
-const WG: u32 = 64;
-const MAX_GROUPS_X: u32 = 65535;
+pub(crate) const WG: u32 = 64;
+pub(crate) const MAX_GROUPS_X: u32 = 65535;
 /// Кількість потоків у "рядку" dispatch; має збігатися з логікою шейдера.
-const ROW_STRIDE: u32 = WG * MAX_GROUPS_X;
+pub(crate) const ROW_STRIDE: u32 = WG * MAX_GROUPS_X;
 /// Максимум кроків в одному command buffer.
-const MAX_STEPS_PER_SUBMIT: u64 = 64;
+pub(crate) const MAX_STEPS_PER_SUBMIT: u64 = 64;
 /// Λ для TRT.
-const TRT_MAGIC: f32 = 3.0 / 16.0;
+pub(crate) const TRT_MAGIC: f32 = 3.0 / 16.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -40,30 +40,30 @@ struct Params {
     pad1: u32,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Одноразовий слот для результату `map_async` (працює і нативно, і в WASM).
 #[derive(Default)]
-struct MapSlot {
+pub(crate) struct MapSlot {
     result: Mutex<Option<std::result::Result<(), String>>>,
     waker: Mutex<Option<Waker>>,
 }
 
 impl MapSlot {
-    fn complete(&self, r: std::result::Result<(), String>) {
+    pub(crate) fn complete(&self, r: std::result::Result<(), String>) {
         *lock(&self.result) = Some(r);
         if let Some(w) = lock(&self.waker).take() {
             w.wake();
         }
     }
-    fn take(&self) -> Option<std::result::Result<(), String>> {
+    pub(crate) fn take(&self) -> Option<std::result::Result<(), String>> {
         lock(&self.result).take()
     }
 }
 
-struct MapWait(Arc<MapSlot>);
+pub(crate) struct MapWait(pub(crate) Arc<MapSlot>);
 
 impl Future for MapWait {
     type Output = std::result::Result<(), String>;
@@ -86,14 +86,42 @@ struct Pending {
     step: u64,
 }
 
-fn groups_xy(groups: u32) -> (u32, u32) {
+pub(crate) fn groups_xy(groups: u32) -> (u32, u32) {
     (
         groups.clamp(1, MAX_GROUPS_X),
         groups.div_ceil(MAX_GROUPS_X).max(1),
     )
 }
 
-fn buf_entry(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+/// Зчитує `N` f32 з відображеного staging-буфера і **завжди** робить `unmap`.
+pub(crate) fn read_mapped_f32<const N: usize>(buf: &wgpu::Buffer) -> Result<[f32; N]> {
+    let res = buf
+        .slice(..)
+        .get_mapped_range()
+        .map(|view| {
+            let mut v = [0f32; N];
+            for (dst, src) in v.iter_mut().zip(view.chunks_exact(4)) {
+                *dst = f32::from_le_bytes([src[0], src[1], src[2], src[3]]);
+            }
+            v
+        })
+        .map_err(|e| SolverError::Readback(e.to_string()));
+    buf.unmap();
+    res
+}
+
+/// Те саме для довільного байтового діапазону `[0, bytes)`; завжди `unmap`.
+pub(crate) fn read_mapped_bytes(buf: &wgpu::Buffer, bytes: u64) -> Result<Vec<u8>> {
+    let res = buf
+        .slice(..bytes)
+        .get_mapped_range()
+        .map(|view| view.to_vec())
+        .map_err(|e| SolverError::Readback(e.to_string()));
+    buf.unmap();
+    res
+}
+
+pub(crate) fn buf_entry(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry {
         binding,
         resource: b.as_entire_binding(),
@@ -556,20 +584,8 @@ impl Simulation {
         let (generation, step) = (p.generation, p.step);
         self.pending = None;
         res.map_err(SolverError::Readback)?;
-
-        let vals: [f32; 4] = {
-            let view = self
-                .stats_staging
-                .slice(..)
-                .get_mapped_range()
-                .map_err(|e| SolverError::Readback(e.to_string()))?;
-            let mut v = [0f32; 4];
-            for (dst, src) in v.iter_mut().zip(view.chunks_exact(4)) {
-                *dst = f32::from_le_bytes([src[0], src[1], src[2], src[3]]);
-            }
-            v
-        };
-        self.stats_staging.unmap();
+        // Staging завжди unmap-иться, навіть якщо get_mapped_range повернув помилку.
+        let vals: [f32; 4] = read_mapped_f32::<4>(&self.stats_staging)?;
         if generation != self.generation {
             return Ok(None); // застаріле читання до reset()
         }
@@ -651,18 +667,12 @@ impl Simulation {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         }
         MapWait(slot).await.map_err(SolverError::Readback)?;
-        let out: Vec<f32> = {
-            let view = self
-                .slice_staging
-                .slice(..)
-                .get_mapped_range()
-                .map_err(|e| SolverError::Readback(e.to_string()))?;
-            view.chunks_exact(4)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                .collect()
-        };
-        self.slice_staging.unmap();
+        let raw = read_mapped_bytes(&self.slice_staging, bytes);
         self.check_alive()?;
+        let out: Vec<f32> = raw?
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
         Ok(out)
     }
 
@@ -704,19 +714,7 @@ impl Simulation {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         }
         MapWait(slot).await.map_err(SolverError::Readback)?;
-        let vals: [f32; 2] = {
-            let view = self
-                .mass_staging
-                .slice(..)
-                .get_mapped_range()
-                .map_err(|e| SolverError::Readback(e.to_string()))?;
-            let mut v = [0f32; 2];
-            for (dst, src) in v.iter_mut().zip(view.chunks_exact(4)) {
-                *dst = f32::from_le_bytes([src[0], src[1], src[2], src[3]]);
-            }
-            v
-        };
-        self.mass_staging.unmap();
+        let vals: [f32; 2] = read_mapped_f32::<2>(&self.mass_staging)?;
         self.check_alive()?;
         Ok((f64::from(vals[0]), vals[1] as u64))
     }

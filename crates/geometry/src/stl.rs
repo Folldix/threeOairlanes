@@ -14,7 +14,11 @@ pub fn is_ascii_stl(data: &[u8]) -> bool {
     }
     if data.len() >= HEADER + 4 {
         let n = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
-        if HEADER + 4 + n * REC == data.len() {
+        if HEADER
+            .saturating_add(4)
+            .saturating_add(n.saturating_mul(REC))
+            == data.len()
+        {
             return false; // бінарний файл, що випадково починається з "solid"
         }
     }
@@ -36,7 +40,7 @@ pub fn parse_binary(data: &[u8]) -> Result<TriMesh, GeometryError> {
         return Err(GeometryError::StlTooShort(data.len()));
     }
     let n = u32::from_le_bytes([data[80], data[81], data[82], data[83]]);
-    let expected = HEADER + 4 + (n as usize).saturating_mul(REC);
+    let expected = (HEADER + 4).saturating_add((n as usize).saturating_mul(REC));
     if data.len() < expected {
         return Err(GeometryError::StlSizeMismatch {
             triangles: n,

@@ -7,6 +7,11 @@ publish.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
+gltf = { version = "1", default-features = false, features = ["utils"] }
+
+# Паралельна вокселізація — лише нативно (у WASM rayon не використовується).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1"
 
 [lints]
 workspace = true
