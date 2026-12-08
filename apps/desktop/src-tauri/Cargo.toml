@@ -16,12 +16,27 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-deep-link = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
+url = "2"
+bytemuck = { workspace = true }
 thiserror = { workspace = true }
 pollster = { workspace = true }
+wgpu = { workspace = true }
 aerotunnel-solver-core = { workspace = true }
 aerotunnel-geometry = { workspace = true }
 
-[lints]
-workspace = true
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
+
+# Не `workspace = true`: модуль `vram` потребує `unsafe` (DXGI), тому `unsafe_code = deny`
+# (дозволено лише в `vram.rs`), а решта лінтів дзеркалять workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

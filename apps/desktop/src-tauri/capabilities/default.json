@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Основні дозволи головного вікна",
-  "windows": ["main"],
-  "permissions": ["core:default", "deep-link:default"]
+  "description": "\u041e\u0441\u043d\u043e\u0432\u043d\u0456 \u0434\u043e\u0437\u0432\u043e\u043b\u0438 \u0433\u043e\u043b\u043e\u0432\u043d\u043e\u0433\u043e \u0432\u0456\u043a\u043d\u0430",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "deep-link:default",
+    "dialog:default"
+  ]
 }
