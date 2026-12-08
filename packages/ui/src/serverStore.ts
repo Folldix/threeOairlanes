@@ -37,7 +37,7 @@ interface Persisted {
 const KEY = "aerotunnel.server";
 
 function load(): Persisted {
-  const fallback: Persisted = { baseUrl: "http://localhost:8000", userId: `web-${Math.random().toString(36).slice(2, 10)}`, projectId: null };
+  const fallback: Persisted = { baseUrl: "http://localhost:8080", userId: `web-${Math.random().toString(36).slice(2, 10)}`, projectId: null };
   try {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(KEY) : null;
     if (raw) return { ...fallback, ...(JSON.parse(raw) as Partial<Persisted>) };
