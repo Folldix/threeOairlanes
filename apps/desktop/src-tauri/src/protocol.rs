@@ -22,6 +22,17 @@ pub struct SphereCfg {
     pub r: f32,
 }
 
+/// Циліндр віссю вздовж z (екструзія 2D-диска), `z0..z1` — діапазон комірок по z (z1 ексклюзивно).
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CylinderCfg {
+    pub cx: f32,
+    pub cy: f32,
+    pub r: f32,
+    pub z0: f32,
+    pub z1: f32,
+}
+
 /// Розміщення завантаженої моделі в сітці (див. `aerotunnel_geometry::transform`).
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -85,7 +96,7 @@ impl From<SliceFormatDto> for SliceFormat {
 }
 
 /// Конфіг 3D-симуляції (дзеркально до WASM-конфігу), camelCase JSON.
-/// Рівно одне з `sphere` / `geometry` має бути задано.
+/// Рівно одне з `sphere` / `cylinder` / `geometry` / `useStoredMask` має бути задано.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SimConfigDto {
@@ -110,6 +121,9 @@ pub struct SimConfigDto {
     pub particle_count: Option<u32>,
     pub particle_lifetime_steps: Option<u32>,
     pub sphere: Option<SphereCfg>,
+    pub cylinder: Option<CylinderCfg>,
+    /// Маска, раніше передана командою `load_obstacle_mask` (сирі байти, `nx*ny*nz`).
+    pub use_stored_mask: Option<bool>,
     /// Використати модель, раніше завантажену `load_geometry*`/`open_project`.
     pub geometry: Option<PlacementCfg>,
 }
@@ -207,6 +221,8 @@ pub enum StateEvent {
         allocated_bytes: u64,
         char_length_cells: f32,
         ref_area_cells: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        placement_scale: Option<f32>,
     },
     Running,
     Paused,

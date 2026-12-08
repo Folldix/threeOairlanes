@@ -10,7 +10,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::deeplink::{DeepLinkPayload, PendingDeepLink};
 use crate::geometry_store::{
-    GeometryInfoDto, GeometryStore, LoadedGeometry, load_from_bytes, load_from_path,
+    GeometryInfoDto, GeometryStore, LoadedGeometry, MaskStore, load_from_bytes, load_from_path,
 };
 use crate::gpu_info::{self, GpuInfoDto};
 use crate::project::{self, GeometryMeta, OpenedProject};
@@ -44,6 +44,7 @@ fn lock_err<T>(_: T) -> String {
 pub fn init_simulation(
     state: State<'_, SimHandle>,
     geometry: State<'_, GeometryStore>,
+    masks: State<'_, MaskStore>,
     config: SimConfigDto,
     slices: Channel<InvokeResponseBody>,
     particles: Channel<InvokeResponseBody>,
@@ -54,6 +55,11 @@ pub fn init_simulation(
     } else {
         None
     };
+    let mask = if config.use_stored_mask == Some(true) {
+        masks.0.lock().map_err(lock_err)?.clone()
+    } else {
+        None
+    };
     send(
         &state,
         Command::Init {
@@ -61,6 +67,7 @@ pub fn init_simulation(
             mesh,
             slices: sink(slices),
             particles: Some(sink(particles)),
+            mask,
         },
     )
 }
@@ -89,6 +96,28 @@ pub fn set_params(state: State<'_, SimHandle>, params: ParamsDto) -> Result<(), 
 #[tauri::command]
 pub fn set_slice(state: State<'_, SimHandle>, request: SliceRequestDto) -> Result<(), String> {
     send(&state, Command::SetSlice(request))
+}
+
+/// Вмикає/вимикає потік частинок (канал `particles`) і обмежує кількість.
+#[tauri::command]
+pub fn set_particles(
+    state: State<'_, SimHandle>,
+    enabled: bool,
+    max_count: Option<u32>,
+) -> Result<(), String> {
+    send(&state, Command::SetParticles { enabled, max_count })
+}
+
+/// Зберігає довільну маску перешкоди: тіло — сирий `Uint8Array` довжиною `nx*ny*nz`
+/// (`x + nx*(y + ny*z)`, 1 = тверде). Далі `init_simulation` з `useStoredMask: true`.
+#[tauri::command]
+pub fn load_obstacle_mask(masks: State<'_, MaskStore>, request: Request<'_>) -> Result<u64, String> {
+    let InvokeBody::Raw(raw) = request.body() else {
+        return Err("очікувалось бінарне тіло (Uint8Array)".into());
+    };
+    let n = raw.len() as u64;
+    *masks.0.lock().map_err(lock_err)? = Some(Arc::new(raw.clone()));
+    Ok(n)
 }
 
 /// Звільняє GPU-ресурси симуляції. Подія `sim://state` `{state:"disposed"}`.
@@ -121,14 +150,19 @@ pub async fn load_geometry(
     store: State<'_, GeometryStore>,
     path: String,
     z_up: Option<bool>,
+    alpha_deg: Option<f32>,
+    beta_deg: Option<f32>,
 ) -> Result<GeometryInfoDto, String> {
-    let (loaded, info) = blocking(move || load_from_path(&path, z_up.unwrap_or(false))).await?;
+    let angles = (alpha_deg.unwrap_or(0.0), beta_deg.unwrap_or(0.0));
+    let (loaded, info) =
+        blocking(move || load_from_path(&path, z_up.unwrap_or(false), angles)).await?;
     store_geometry(&store, loaded)?;
     Ok(info)
 }
 
 /// Завантажує модель з байтів: тіло запиту — сирий `Uint8Array` (без JSON),
-/// заголовки: `x-file-name` (обов'язково), `x-z-up` (`1`/`true`).
+/// заголовки: `x-file-name`, `x-format` (stl|obj|glb, необов'язково), `x-z-up` (`1`/`true`),
+/// `x-alpha`, `x-beta` (градуси; для напряму потоку при вимірюванні L/A).
 #[tauri::command]
 pub async fn load_geometry_bytes(
     store: State<'_, GeometryStore>,
@@ -149,7 +183,12 @@ pub async fn load_geometry_bytes(
         .get("x-z-up")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let (loaded, info) = blocking(move || load_from_bytes(&name, bytes, None, z_up, None)).await?;
+    let hdr = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let format = hdr("x-format");
+    let num = |k: &str| hdr(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    let angles = (num("x-alpha"), num("x-beta"));
+    let (loaded, info) =
+        blocking(move || load_from_bytes(&name, bytes, format.as_deref(), z_up, None, angles)).await?;
     store_geometry(&store, loaded)?;
     Ok(info)
 }

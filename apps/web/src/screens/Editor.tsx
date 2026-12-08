@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from "react";
+import { ProjectButtons } from "./ProjectButtons";
 import {
   Alert, DesktopHint, ForceChart, IssueList, RunControls, ViewportCanvas, Wizard, useHotkeys, useSimStore,
 } from "@aero-tunnel/ui";
@@ -36,6 +37,7 @@ export function EditorScreen() {
       <section className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-3 border-b border-line bg-panel px-3 py-2">
           <RunControls />
+          {kind === "tauri" && <ProjectButtons />}
           {geometryBusy && <span className="text-xs text-muted">Обробка моделі у воркері…</span>}
           <span className="ml-auto hidden text-xs text-muted lg:block">Пробіл — старт/пауза · R — скинути · 1–4 — ракурси</span>
         </div>

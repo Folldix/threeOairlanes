@@ -158,6 +158,16 @@ const prefersReducedMotion = (): boolean =>
 
 const MAX_HISTORY = 4000;
 
+/**
+ * Дев/тестовий хук: `globalThis.__AERO_MAX_CELLS__` (ставиться з `?maxCells=` у dev-збірці веб-клієнта
+ * або через `addInitScript` в E2E) примусово занижує ліміт комірок, щоб детерміновано перевіряти
+ * підказку переходу в десктоп. У продакшні глобальної змінної немає — ліміт лишається апаратним.
+ */
+function withDevMaxCells(caps: BackendCapabilities): BackendCapabilities {
+  const v = (globalThis as { __AERO_MAX_CELLS__?: unknown }).__AERO_MAX_CELLS__;
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? { ...caps, maxCells: Math.min(v, caps.maxCells ?? v) } : caps;
+}
+
 function meshInfoOf(m: LocalModel | null): MeshModelInfo | null {
   return m ? meshInfoFromGeometry(m.info, m.lengthM).info : null;
 }
@@ -225,7 +235,7 @@ export const useSimStore = create<SimState>((set, get) => {
     backend = b;
     attach(b);
     void b.capabilities().then((caps) => {
-      if (backend === b) refresh({ caps }, false);
+      if (backend === b) refresh({ caps: withDevMaxCells(caps) }, false);
     });
     return b;
   }

@@ -45,12 +45,16 @@ pub enum Command {
         mesh: Option<(Arc<TriMesh>, bool)>,
         slices: BytesSink,
         particles: Option<BytesSink>,
+        /// Маска для `config.useStoredMask`.
+        mask: Option<Arc<Vec<u8>>>,
     },
     Start,
     Pause,
     Reset,
     SetParams(ParamsDto),
     SetSlice(SliceRequestDto),
+    /// Увімкнути/вимкнути потік частинок і ліміт кількості.
+    SetParticles { enabled: bool, max_count: Option<u32> },
     /// Звільнити GPU-ресурси (потік лишається живим).
     Dispose,
     Shutdown,
@@ -89,6 +93,8 @@ struct Active {
     sim: Simulation3D,
     slices: BytesSink,
     particles: Option<BytesSink>,
+    particles_enabled: bool,
+    particle_max: u32,
     req: SliceRequest,
     running: bool,
     in_flight: Arc<AtomicBool>,
@@ -96,6 +102,51 @@ struct Active {
     last_particles: Instant,
     last_stats: Instant,
     pending_stats: Option<StatsEvent>,
+}
+
+fn cylinder_mask(nx: u32, ny: u32, nz: u32, c: &crate::protocol::CylinderCfg) -> Vec<u8> {
+    let (nxu, nyu, nzu) = (nx as usize, ny as usize, nz as usize);
+    let mut mask = vec![0u8; nxu * nyu * nzu];
+    let r2 = c.r * c.r;
+    for z in 0..nzu {
+        let zc = z as f32 + 0.5;
+        if zc < c.z0 || zc > c.z1 {
+            continue;
+        }
+        for y in 0..nyu {
+            let dy = y as f32 + 0.5 - c.cy;
+            for x in 0..nxu {
+                let dx = x as f32 + 0.5 - c.cx;
+                if dx * dx + dy * dy <= r2 {
+                    mask[x + nxu * (y + nyu * z)] = 1;
+                }
+            }
+        }
+    }
+    mask
+}
+
+/// Грубі L (протяжність по x) і A (проєкція на YZ) довільної маски; лише якщо довжина збігається.
+fn mask_extents(m: &[u8], nx: u32, ny: u32, nz: u32, solid: f32) -> (f32, f32) {
+    let (nxu, nyu, nzu) = (nx as usize, ny as usize, nz as usize);
+    if m.len() != nxu * nyu * nzu || solid == 0.0 {
+        return (1.0, 1.0); // валідація Config3D поверне точну помилку
+    }
+    let (mut x0, mut x1) = (usize::MAX, 0usize);
+    let mut yz = vec![false; nyu * nzu];
+    for z in 0..nzu {
+        for y in 0..nyu {
+            for x in 0..nxu {
+                if m[x + nxu * (y + nyu * z)] != 0 {
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    yz[y + nyu * z] = true;
+                }
+            }
+        }
+    }
+    let area = yz.iter().filter(|b| **b).count() as f32;
+    ((x1 - x0 + 1) as f32, area.max(1.0))
 }
 
 fn invalid(m: impl Into<String>) -> SolverError {
@@ -125,18 +176,40 @@ fn sphere_mask(nx: u32, ny: u32, nz: u32, c: (f32, f32, f32), r: f32) -> Vec<u8>
 fn build_config(
     dto: &SimConfigDto,
     mesh: Option<&(Arc<TriMesh>, bool)>,
+    stored_mask: Option<&Arc<Vec<u8>>>,
     max_cells: u64,
-) -> Result<Config3D, SolverError> {
+) -> Result<(Config3D, Option<f32>), SolverError> {
     Config3D::validate_dims_only(dto.nx, dto.ny, dto.nz, max_cells)?;
-    let (mask, char_len, ref_area) = match (&dto.sphere, &dto.geometry) {
-        (Some(s), None) => {
+    let mut placement_scale = None;
+    let chosen = [
+        dto.sphere.is_some(),
+        dto.cylinder.is_some(),
+        dto.geometry.is_some(),
+        dto.use_stored_mask == Some(true),
+    ]
+    .iter()
+    .filter(|b| **b)
+    .count();
+    if chosen != 1 {
+        return Err(invalid("потрібно задати рівно одне з: sphere, cylinder, geometry, useStoredMask"));
+    }
+    let (mask, char_len, ref_area) = match (&dto.sphere, &dto.cylinder, &dto.geometry) {
+        (Some(s), None, None) => {
             if !(s.r.is_finite() && s.r > 0.0) {
                 return Err(invalid("радіус сфери має бути > 0"));
             }
             let mask = sphere_mask(dto.nx, dto.ny, dto.nz, (s.cx, s.cy, s.cz), s.r);
             (mask, 2.0 * s.r, std::f32::consts::PI * s.r * s.r)
         }
-        (None, Some(p)) => {
+        (None, Some(c), None) => {
+            if !(c.r.is_finite() && c.r > 0.0) {
+                return Err(invalid("радіус циліндра має бути > 0"));
+            }
+            let mask = cylinder_mask(dto.nx, dto.ny, dto.nz, c);
+            let span = (c.z1.min(dto.nz as f32) - c.z0.max(0.0)).max(1.0);
+            (mask, 2.0 * c.r, 2.0 * c.r * span)
+        }
+        (None, None, Some(p)) => {
             let (mesh, closed) =
                 mesh.ok_or_else(|| invalid("геометрію не завантажено (load_geometry)"))?;
             if !closed {
@@ -148,7 +221,7 @@ fn build_config(
             let g = |e: aerotunnel_geometry::GeometryError| invalid(e.to_string());
             rotate_model_for_angles(&mut m, dto.angle_of_attack_deg, dto.sideslip_deg, None)
                 .map_err(g)?;
-            place_in_grid(
+            let scale = place_in_grid(
                 &mut m,
                 &PlaceSpec {
                     length_cells: p.length_cells,
@@ -156,12 +229,20 @@ fn build_config(
                 },
             )
             .map_err(g)?;
+            placement_scale = Some(scale);
             let info = analyze(&m, [1.0, 0.0, 0.0]).map_err(g)?;
             let spec = GridSpec::unit(dto.nx as usize, dto.ny as usize, dto.nz as usize);
             let grid = voxelize(&m, &spec).map_err(g)?;
             (grid.into_data(), p.length_cells, info.frontal_area)
         }
-        _ => return Err(invalid("потрібно задати рівно одне з: sphere, geometry")),
+        (None, None, None) => {
+            let m = stored_mask.ok_or_else(|| invalid("маску не завантажено (load_obstacle_mask)"))?;
+            // Довжина перевіряється в Config3D::validate (nx*ny*nz).
+            let solid = m.iter().filter(|b| **b != 0).count() as f32;
+            let (l, a) = mask_extents(m, dto.nx, dto.ny, dto.nz, solid);
+            ((**m).clone(), l, a)
+        }
+        _ => return Err(invalid("потрібно задати рівно одне джерело перешкоди")),
     };
     let mut cfg = Config3D::new(dto.nx, dto.ny, dto.nz, mask);
     cfg.nu_lattice = dto.nu_lattice;
@@ -197,13 +278,14 @@ fn build_config(
             "для ненульових кутів потрібно wallBoundary = \"freestream\"",
         ));
     }
-    Ok(cfg)
+    Ok((cfg, placement_scale))
 }
 
 fn init(
     ev: &EventFn,
     dto: &SimConfigDto,
     mesh: Option<&(Arc<TriMesh>, bool)>,
+    stored_mask: Option<&Arc<Vec<u8>>>,
     slices: BytesSink,
     particles: Option<BytesSink>,
 ) -> Result<Active, SolverError> {
@@ -211,9 +293,10 @@ fn init(
     let adapter = ctx.adapter_info.name.clone();
     let backend = format!("{:?}", ctx.adapter_info.backend);
     let max_cells = max_cells_for_device(&ctx.device.limits());
-    let cfg = build_config(dto, mesh, max_cells)?;
+    let (cfg, placement_scale) = build_config(dto, mesh, stored_mask, max_cells)?;
     let (char_len, ref_area) = (cfg.char_length_cells, cfg.ref_area_cells);
     let has_particles = cfg.particle_count > 0;
+    let particle_count = cfg.particle_count;
     let sim = pollster::block_on(Simulation3D::new(ctx.device, ctx.queue, cfg))?;
     let (nx, ny, nz) = sim.dims();
     let d = |a| {
@@ -234,11 +317,14 @@ fn init(
         allocated_bytes: sim.allocated_bytes(),
         char_length_cells: char_len,
         ref_area_cells: ref_area,
+        placement_scale,
     }));
     Ok(Active {
         sim,
         slices,
         particles: if has_particles { particles } else { None },
+        particles_enabled: true,
+        particle_max: particle_count,
         req: SliceRequest {
             axis: SliceAxis::Xy,
             index: nz / 2,
@@ -273,7 +359,10 @@ fn send_particles(a: &mut Active) -> Result<(), SolverError> {
     let Some(sink) = &a.particles else {
         return Ok(());
     };
-    let n = a.sim.config().particle_count;
+    if !a.particles_enabled {
+        return Ok(());
+    }
+    let n = a.particle_max.min(a.sim.config().particle_count);
     let data = pollster::block_on(a.sim.read_particles(n))?;
     debug_assert_eq!(data.len() % PARTICLE_STRIDE as usize, 0);
     sink(encode_particles(a.sim.step_count(), &data));
@@ -288,7 +377,7 @@ fn tick(ev: &EventFn, a: &mut Active) -> Result<(), SolverError> {
         std::thread::sleep(Duration::from_millis(1));
     } else {
         a.sim.step(STEPS_PER_TICK)?;
-        if a.particles.is_some() {
+        if a.particles.is_some() && a.particles_enabled {
             a.sim.advect_particles(STEPS_PER_TICK as f32)?;
         }
         a.in_flight.store(true, Ordering::Release);
@@ -354,9 +443,10 @@ fn handle(ev: &EventFn, active: &mut Option<Active>, cmd: Command) -> bool {
             mesh,
             slices,
             particles,
+            mask,
         } => {
             *active = None; // звільнити попередні GPU-ресурси до створення нових
-            match init(ev, &config, mesh.as_ref(), slices, particles) {
+            match init(ev, &config, mesh.as_ref(), mask.as_ref(), slices, particles) {
                 Ok(mut a) => {
                     // Початковий зріз, щоб UI одразу мав кадр.
                     if let Err(e) = send_slice(&mut a) {
@@ -418,6 +508,17 @@ fn handle(ev: &EventFn, active: &mut Option<Active>, cmd: Command) -> bool {
                 }
                 if let Err(e) = res {
                     emit_solver_error(ev, &e);
+                }
+            }
+        }
+        Command::SetParticles { enabled, max_count } => {
+            if let Some(a) = active.as_mut() {
+                a.particles_enabled = enabled;
+                if let Some(m) = max_count {
+                    a.particle_max = m;
+                }
+                if enabled && let Err(e) = send_particles(a) {
+                    fail(ev, a, &e);
                 }
             }
         }
@@ -486,9 +587,32 @@ mod tests {
         .expect("json");
         // Без валідації це був би запит на ~64e18 байт; тут має бути помилка без алокації.
         assert!(matches!(
-            build_config(&dto, None, 1_000_000),
+            build_config(&dto, None, None, 1_000_000),
             Err(SolverError::OutOfMemory(_))
         ));
+    }
+
+    #[test]
+    fn cylinder_and_stored_mask_configs() {
+        let cyl: SimConfigDto = serde_json::from_str(
+            r#"{"nx":32,"ny":16,"nz":16,"nuLattice":0.02,"uInlet":0.05,
+                "cylinder":{"cx":10,"cy":8,"r":3,"z0":0,"z1":16}}"#,
+        )
+        .expect("json");
+        let (cfg, scale) = build_config(&cyl, None, None, 1 << 30).expect("cylinder");
+        assert!(scale.is_none());
+        assert!(cfg.obstacle_mask.contains(&1));
+        assert!((cfg.char_length_cells - 6.0).abs() < 1e-6);
+
+        let m: SimConfigDto = serde_json::from_str(
+            r#"{"nx":32,"ny":16,"nz":16,"nuLattice":0.02,"uInlet":0.05,"useStoredMask":true}"#,
+        )
+        .expect("json");
+        assert!(build_config(&m, None, None, 1 << 30).is_err());
+        let mut mask = vec![0u8; 32 * 16 * 16];
+        mask[10 + 32 * (8 + 16 * 8)] = 1;
+        let mask = Arc::new(mask);
+        assert!(build_config(&m, None, Some(&mask), 1 << 30).is_ok());
     }
 
     #[test]
@@ -499,7 +623,7 @@ mod tests {
         )
         .expect("json");
         assert!(matches!(
-            build_config(&dto, None, 1 << 30),
+            build_config(&dto, None, None, 1 << 30),
             Err(SolverError::InvalidConfig(_))
         ));
     }
@@ -526,6 +650,7 @@ mod tests {
         assert!(handle.send(Command::Init {
             config: Box::new(dto),
             mesh: None,
+            mask: None,
             slices: Box::new(move |b| {
                 let _ = stx.send(b);
             }),

@@ -53,6 +53,7 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(geometry_store::GeometryStore::default())
+        .manage(geometry_store::MaskStore::default())
         .manage(PendingDeepLink::default())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -99,6 +100,8 @@ pub fn run() {
             commands::set_params,
             commands::set_slice,
             commands::dispose,
+            commands::set_particles,
+            commands::load_obstacle_mask,
             commands::get_gpu_info,
             commands::load_geometry,
             commands::load_geometry_bytes,

@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use aerotunnel_geometry::{GeometryFormat, TriMesh, analyze, parse_geometry};
+use aerotunnel_geometry::{GeometryFormat, TriMesh, analyze, flow_direction, parse_geometry};
 use serde::Serialize;
 
 /// Максимальний розмір файлу моделі.
@@ -20,6 +20,10 @@ pub struct LoadedGeometry {
     pub closed: bool,
     pub source_path: Option<String>,
 }
+
+/// Довільна маска перешкоди (`nx*ny*nz`, 1 = тверде), передана сирими байтами.
+#[derive(Default)]
+pub struct MaskStore(pub Mutex<Option<Arc<Vec<u8>>>>);
 
 #[derive(Default)]
 pub struct GeometryStore(pub Mutex<Option<LoadedGeometry>>);
@@ -62,6 +66,7 @@ pub fn load_from_bytes(
     format_hint: Option<&str>,
     z_up: bool,
     source_path: Option<String>,
+    angles: (f32, f32),
 ) -> Result<(LoadedGeometry, GeometryInfoDto), String> {
     if bytes.is_empty() {
         return Err("порожній файл".into());
@@ -78,7 +83,7 @@ pub fn load_from_bytes(
     if z_up {
         mesh.z_up_to_y_up();
     }
-    let info = analyze(&mesh, [1.0, 0.0, 0.0]).map_err(|e| e.to_string())?;
+    let info = analyze(&mesh, flow_direction(angles.0, angles.1)).map_err(|e| e.to_string())?;
     let dto = GeometryInfoDto {
         name: name.to_owned(),
         format: format_name(format).to_owned(),
@@ -112,6 +117,7 @@ pub fn load_from_bytes(
 pub fn load_from_path(
     path: &str,
     z_up: bool,
+    angles: (f32, f32),
 ) -> Result<(LoadedGeometry, GeometryInfoDto), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
     if meta.len() > MAX_GEOMETRY_BYTES as u64 {
@@ -121,7 +127,7 @@ pub fn load_from_path(
     let name = std::path::Path::new(path)
         .file_name()
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
-    load_from_bytes(&name, bytes, None, z_up, Some(path.to_owned()))
+    load_from_bytes(&name, bytes, None, z_up, Some(path.to_owned()), angles)
 }
 
 #[cfg(test)]
@@ -163,7 +169,7 @@ endsolid t
 
     #[test]
     fn loads_closed_tetrahedron() {
-        let (g, info) = load_from_bytes("t.stl", TETRA.as_bytes().to_vec(), None, false, None)
+        let (g, info) = load_from_bytes("t.stl", TETRA.as_bytes().to_vec(), None, false, None, (0.0, 0.0))
             .expect("parse");
         assert!(g.closed && info.closed);
         assert_eq!(info.triangles, 4);
@@ -172,6 +178,6 @@ endsolid t
 
     #[test]
     fn rejects_empty() {
-        assert!(load_from_bytes("x.stl", Vec::new(), None, false, None).is_err());
+        assert!(load_from_bytes("x.stl", Vec::new(), None, false, None, (0.0, 0.0)).is_err());
     }
 }

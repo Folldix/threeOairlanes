@@ -130,14 +130,14 @@ pub fn restore_geometry(
         let res = STANDARD
             .decode(b64)
             .map_err(|e| format!("base64 геометрії: {e}"))
-            .and_then(|bytes| load_from_bytes(&g.name, bytes, Some(&g.format), g.z_up, g.path.clone()));
+            .and_then(|bytes| load_from_bytes(&g.name, bytes, Some(&g.format), g.z_up, g.path.clone(), (0.0, 0.0)));
         return match res {
             Ok(v) => (Some(v), None),
             Err(e) => (None, Some(e)),
         };
     }
     match &g.path {
-        Some(p) => match load_from_path(p, g.z_up) {
+        Some(p) => match load_from_path(p, g.z_up, (0.0, 0.0)) {
             Ok(v) => (Some(v), None),
             Err(e) => (None, Some(format!("геометрію за посиланням не завантажено: {e}"))),
         },
