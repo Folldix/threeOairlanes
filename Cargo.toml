@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+# Додати `apps/desktop/src-tauri` у `members`, коли з'явиться Tauri-оболонка.
+members = [
+    "crates/geometry",
+    "crates/solver-core",
+    "crates/solver-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+thiserror = "2"
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = "31"
+pollster = "1"
+aerotunnel-geometry = { path = "crates/geometry" }
+aerotunnel-solver-core = { path = "crates/solver-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
