@@ -4,6 +4,7 @@
 //! Усе поле лишається на GPU. Назовні: скаляри ([`Stats3D`]), 2D-зрізи
 //! ([`SliceData`]) та компактний буфер позицій трасерів.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
@@ -11,7 +12,7 @@ use web_time::Instant;
 
 use crate::config::Collision;
 use crate::config3d::{
-    Config3D, SliceAxis, SliceData, SliceFormat, SliceRequest, Stats3D, WallBoundary,
+    Config3D, RE_CELL_TRT_RISK, SliceAxis, SliceData, SliceFormat, SliceRequest, Stats3D, WallBoundary,
     validate_angles, validate_inlet,
 };
 use crate::error::{Result, SolverError};
@@ -61,7 +62,9 @@ struct Params {
     rng_seed: u32,
     particle_dt: f32,
     max_age: f32,
-    pad: [u32; 4],
+    /// Поріг `|u|²` для підрахунку комірок із `Re_cell > 7`: `(7ν)²`.
+    risk_u2: f32,
+    pad: [u32; 3],
 }
 
 /// 3D-текстури макрополів (на пристрої симуляції), оновлюються [`Simulation3D::run_macro_pass`].
@@ -115,6 +118,8 @@ pub struct Simulation3D {
     cfg: Config3D,
     params: Params,
     params_buf: wgpu::Buffer,
+    /// Кількість відправлених, але ще не завершених GPU порцій (`submit`).
+    in_flight: Arc<AtomicU32>,
     _bufs: [wgpu::Buffer; 2],
     _mask: wgpu::Buffer,
     _partials: wgpu::Buffer,
@@ -260,12 +265,13 @@ impl Simulation3D {
             Collision::Bgk => omega_p,
             Collision::Trt => 1.0 / (0.5 + TRT_MAGIC / (tau - 0.5)),
         };
-        let wall_mode = match config.wall_boundary {
+        let wall_code = |w: WallBoundary| match w {
             WallBoundary::Periodic => 0,
             WallBoundary::FreeSlip => 1,
             WallBoundary::NoSlip => 2,
             WallBoundary::Freestream => 3,
         };
+        let (y_code, z_code) = (wall_code(config.wall_y()), wall_code(config.wall_z()));
         let uv = inlet_vector(
             config.u_inlet_lattice,
             config.angle_of_attack_deg,
@@ -278,8 +284,8 @@ impl Simulation3D {
             n_cells: n_cells_u32,
             row_stride: ROW_STRIDE,
             n_partials: n_groups,
-            y_mode: wall_mode,
-            z_mode: wall_mode,
+            y_mode: y_code,
+            z_mode: z_code,
             omega_p,
             omega_m,
             ux: uv[0],
@@ -300,7 +306,8 @@ impl Simulation3D {
             rng_seed: 1,
             particle_dt: 1.0,
             max_age: config.particle_lifetime_steps as f32,
-            pad: [0; 4],
+            risk_u2: (RE_CELL_TRT_RISK * config.nu_lattice).powi(2),
+            pad: [0; 3],
         };
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -532,6 +539,7 @@ impl Simulation3D {
             cfg: config,
             params,
             params_buf,
+            in_flight: Arc::new(AtomicU32::new(0)),
             _bufs: bufs,
             _mask: mask_buf,
             _partials: partials,
@@ -737,6 +745,47 @@ impl Simulation3D {
         enc.copy_buffer_to_buffer(&self.stats_buf, 0, dst, 0, 32);
     }
 
+    /// Реєструє щойно відправлену порцію у лічильнику «в польоті».
+    fn track_submit(&self) {
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        let c = self.in_flight.clone();
+        self.queue.on_submitted_work_done(move || {
+            c.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+
+    /// Скільки порцій кроків відправлено в чергу GPU й ще не завершено (backpressure).
+    pub fn in_flight(&self) -> u32 {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// Чекає завершення УСІЇ відправленої роботи GPU (нативно блокує потік у `poll`,
+    /// у WASM віддає керування циклу подій).
+    pub async fn wait_idle(&self) -> Result<()> {
+        self.check_alive()?;
+        let slot = Arc::new(MapSlot::default());
+        let s2 = slot.clone();
+        self.queue.on_submitted_work_done(move || {
+            s2.complete(Ok(()));
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        MapWait(slot).await.map_err(SolverError::Readback)?;
+        self.check_alive()
+    }
+
+    /// Як [`step`](Self::step), але з обмеженням: якщо в польоті вже `max_in_flight` порцій,
+    /// спершу чекає завершення GPU (`max_in_flight >= 1`). Повертається одразу після
+    /// відправки, не чекаючи власної порції.
+    pub async fn step_bounded(&mut self, n: u32, max_in_flight: u32) -> Result<()> {
+        while self.in_flight() >= max_in_flight.max(1) {
+            self.wait_idle().await?;
+        }
+        self.step(n)
+    }
+
     /// Виконує `n` кроків. Читання сил (редукція на GPU + `map_async`) запускається на
     /// кроках, кратних `force_readback_interval`, якщо попереднє вже забрано через
     /// [`poll_stats`](Self::poll_stats). Не блокує очікуванням GPU.
@@ -759,6 +808,7 @@ impl Simulation3D {
                 self.encode_reduce(&mut enc, true, &self.stats_staging);
             }
             self.queue.submit([enc.finish()]);
+            self.track_submit();
             if readback {
                 let slot = Arc::new(MapSlot::default());
                 let s2 = slot.clone();
@@ -813,6 +863,7 @@ impl Simulation3D {
             return Ok(None); // застаріле читання до reset()
         }
         let (fx, fy, fz, nonfinite, unstable) = (v[0], v[1], v[2], v[4], v[5]);
+        let risk_cells = v[3].max(0.0).round() as u32;
         if nonfinite > 0.5 || !(fx.is_finite() && fy.is_finite() && fz.is_finite()) {
             return Err(SolverError::NonFinite {
                 step: p.step,
@@ -835,6 +886,7 @@ impl Simulation3D {
         };
         self.last_t = now;
         self.last_step = p.step;
+        let re_cell = p.speed.abs() / self.cfg.nu_lattice;
         let norm = 0.5 * p.speed * p.speed * self.cfg.ref_area_cells;
         let coef = |a: [f32; 3]| {
             if norm > 1e-12 {
@@ -852,6 +904,9 @@ impl Simulation3D {
             fy,
             fz,
             mlups,
+            re_cell,
+            trt_risk_cells: risk_cells,
+            trt_risk: re_cell > RE_CELL_TRT_RISK || risk_cells > 0,
         }))
     }
 

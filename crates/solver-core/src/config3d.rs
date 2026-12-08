@@ -6,6 +6,9 @@ use crate::lattice::{BYTES_PER_CELL_CORE, BYTES_PER_CELL_MACRO_TEXTURES};
 
 /// Максимальна швидкість входу (обмеження малих чисел Маха).
 pub const MAX_INLET: f32 = 0.2;
+/// Поріг коміркового числа Рейнольдса `Re_cell = |u|/ν` (решіткові одиниці), вище якого
+/// TRT/BGK втрачає стійкість/точність (ν < |u|/7, тобто τ → 0.5).
+pub const RE_CELL_TRT_RISK: f32 = 7.0;
 /// Максимальна кількість частинок.
 pub const MAX_PARTICLES: u32 = 1 << 20;
 
@@ -19,10 +22,15 @@ pub enum WallBoundary {
     NoSlip,
     /// Періодичність (квазі-необмежений потік; для валідації).
     Periodic,
-    /// Дальнє поле: на стінках задається рівноважна популяція зі швидкістю набігаючого
-    /// потоку (з урахуванням кутів атаки/ковзання) та локальною густиною. ОБОВ'ЯЗКОВО для
-    /// ненульових кутів: у закритій трубі (free/no-slip) вертикальний потік маси через
-    /// стінки неможливий, тож обертання вектора входу не дає ефективного кута атаки.
+    /// Дальнє поле (відкрита межа): вхідні популяції = рівновага з `ρ = 1` (тиск `p∞`),
+    /// ТАНГЕНЦІАЛЬНИМИ компонентами швидкості набігаючого потоку (з урахуванням кутів
+    /// атаки/ковзання) та НОРМАЛЬНОЮ компонентою, екстрапольованою зсередини
+    /// (нульовий градієнт, Neumann). Нормальна швидкість не нав'язується, тож збурення
+    /// (витіснення тілом, слід) вільно виходять через межу, а рівномірний похилий потік
+    /// (ненульова нормальна компонента `U sin α`) зберігається. Раніше на межі задавався
+    /// повний вектор `U∞` (Діріхле), що блокувало витіснення й давало паразитний опір.
+    /// ОБОВ'ЯЗКОВО для ненульових кутів: у закритій трубі (free/no-slip) вертикальний потік
+    /// маси через стінки неможливий, тож обертання вектора входу не дає ефективного кута атаки.
     Freestream,
 }
 
@@ -159,6 +167,10 @@ pub struct Config3D {
     pub force_readback_interval: u32,
     pub collision: Collision,
     pub wall_boundary: WallBoundary,
+    /// Перевизначення умови на стінках `y` (`None` = `wall_boundary`).
+    pub wall_boundary_y: Option<WallBoundary>,
+    /// Перевизначення умови на стінках `z` (`None` = `wall_boundary`).
+    pub wall_boundary_z: Option<WallBoundary>,
     /// Крок зниження роздільності зрізу (усереднення блоків `stride²`).
     pub slice_stride: u32,
     pub slice_format: SliceFormat,
@@ -186,6 +198,8 @@ impl Config3D {
             force_readback_interval: 100,
             collision: Collision::Trt,
             wall_boundary: WallBoundary::FreeSlip,
+            wall_boundary_y: None,
+            wall_boundary_z: None,
             slice_stride: 1,
             slice_format: SliceFormat::F32,
             particle_count: 0,
@@ -202,6 +216,42 @@ impl Config3D {
     /// `Re = U·L/ν`.
     pub fn reynolds(&self) -> f32 {
         self.u_inlet_lattice * self.char_length_cells / self.nu_lattice
+    }
+
+    /// Ефективна умова на стінках `y`.
+    pub fn wall_y(&self) -> WallBoundary {
+        self.wall_boundary_y.unwrap_or(self.wall_boundary)
+    }
+
+    /// Ефективна умова на стінках `z`.
+    pub fn wall_z(&self) -> WallBoundary {
+        self.wall_boundary_z.unwrap_or(self.wall_boundary)
+    }
+
+    /// Комірковe число Рейнольдса за швидкістю входу: `Re_cell = |u|·Δx/ν` (Δx = 1).
+    pub fn cell_reynolds(&self) -> f32 {
+        self.u_inlet_lattice.abs() / self.nu_lattice
+    }
+
+    /// `true`, якщо `Re_cell` за входом перевищує [`RE_CELL_TRT_RISK`].
+    pub fn trt_risk(&self) -> bool {
+        self.cell_reynolds() > RE_CELL_TRT_RISK
+    }
+
+    /// Нефатальні попередження (UI показує їх, але симуляцію не блокує).
+    pub fn validate_warnings(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        let re = self.cell_reynolds();
+        if re.is_finite() && re > RE_CELL_TRT_RISK {
+            w.push(format!(
+                "Re_cell = {re:.1} > {RE_CELL_TRT_RISK}: ризик нестійкості/осциляцій TRT \
+                 (зменшіть швидкість входу, збільште в'язкість або подрібніть сітку)"
+            ));
+        }
+        if self.tau() < 0.51 {
+            w.push(format!("τ = {:.4} близько до 0.5: низька стійкість", self.tau()));
+        }
+        w
     }
 
     /// Кількість комірок без переповнення (`None` при переповненні `u64`).
@@ -360,6 +410,13 @@ pub struct Stats3D {
     pub fz: f32,
     /// Мільйони оновлень комірок/с.
     pub mlups: f32,
+    /// Комірковe число Рейнольдса за швидкістю входу: `|u_in|/ν`.
+    pub re_cell: f32,
+    /// Кількість рідких комірок, де локальне `|u|/ν` перевищує поріг [`RE_CELL_TRT_RISK`]
+    /// (рахується на GPU у редукції сил).
+    pub trt_risk_cells: u32,
+    /// `re_cell > 7` або є комірки з локальним перевищенням порогу.
+    pub trt_risk: bool,
 }
 
 /// Допоміжне: IEEE half -> f32 (для споживачів `SliceData::F16` у тестах/нативі).

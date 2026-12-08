@@ -9,6 +9,7 @@ use gltf::buffer::Source;
 use gltf::mesh::Mode;
 
 use crate::error::GeometryError;
+use crate::limits::ImportLimits;
 use crate::mesh::TriMesh;
 
 type M4 = [[f32; 4]; 4];
@@ -19,7 +20,6 @@ const IDENTITY: M4 = [
     [0.0, 0.0, 1.0, 0.0],
     [0.0, 0.0, 0.0, 1.0],
 ];
-const MAX_DEPTH: usize = 128;
 
 fn glb_err(m: impl std::fmt::Display) -> GeometryError {
     GeometryError::Glb(m.to_string())
@@ -36,25 +36,168 @@ fn mul(a: &M4, b: &M4) -> M4 {
     r
 }
 
-/// Парсить GLB у трикутну сітку (усі вузли обраної сцени, з трансформаціями).
+/// Парсить GLB у трикутну сітку (усі вузли обраної сцени, з трансформаціями)
+/// зі стандартними лімітами.
 pub fn parse_glb(data: &[u8]) -> Result<TriMesh, GeometryError> {
+    parse_glb_with_limits(data, &ImportLimits::default())
+}
+
+#[derive(Clone, Copy)]
+enum NodeState {
+    Unvisited,
+    InProgress,
+    /// (трикутників у піддереві, інстансів вузлів, висота піддерева)
+    Done(u64, u64, usize),
+}
+
+/// Кількість трикутників примітиву за метаданими акцесорів (без читання буферів).
+fn prim_triangles(prim: &gltf::Primitive<'_>, max_tris: u64) -> Result<u64, GeometryError> {
+    let mode = prim.mode();
+    if !matches!(mode, Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan) {
+        return Ok(0);
+    }
+    let pos = prim
+        .get(&gltf::Semantic::Positions)
+        .map(|a| a.count() as u64)
+        .unwrap_or(0);
+    let cap = max_tris.saturating_mul(3).saturating_add(2);
+    // Занадто великий акцесор позицій не має зчитуватися у Vec.
+    if pos > cap {
+        return Err(GeometryError::limit("вершин у POSITION", pos, cap));
+    }
+    let n = prim.indices().map(|a| a.count() as u64).unwrap_or(pos);
+    Ok(match mode {
+        Mode::Triangles => n / 3,
+        _ => n.saturating_sub(2),
+    })
+}
+
+fn node_triangles(node: &gltf::Node<'_>, max_tris: u64) -> Result<u64, GeometryError> {
+    let mut t = 0u64;
+    if let Some(mesh) = node.mesh() {
+        for p in mesh.primitives() {
+            t = t.saturating_add(prim_triangles(&p, max_tris)?);
+        }
+    }
+    Ok(t)
+}
+
+/// Підраховує розгорнуту сцену БЕЗ розгортання: мемоізація по вузлах робить обхід
+/// лінійним навіть для DAG (де дерево-обхід експоненційний), цикл -> помилка.
+fn analyze_node(
+    node: &gltf::Node<'_>,
+    depth: usize,
+    limits: &ImportLimits,
+    memo: &mut [NodeState],
+) -> Result<(u64, u64, usize), GeometryError> {
+    if depth > limits.max_glb_depth {
+        return Err(glb_err("занадто глибока ієрархія вузлів"));
+    }
+    let idx = node.index();
+    match memo.get(idx).copied() {
+        Some(NodeState::InProgress) => return Err(glb_err("цикл в ієрархії вузлів")),
+        Some(NodeState::Done(t, i, h)) => {
+            if depth + h > limits.max_glb_depth {
+                return Err(glb_err("занадто глибока ієрархія вузлів"));
+            }
+            return Ok((t, i, h));
+        }
+        Some(NodeState::Unvisited) => {}
+        None => return Err(glb_err("індекс вузла поза діапазоном")),
+    }
+    memo[idx] = NodeState::InProgress;
+    let mut tris = node_triangles(node, limits.max_triangles)?;
+    let mut inst = 1u64;
+    let mut height = 0usize;
+    for child in node.children() {
+        let (t, i, h) = analyze_node(&child, depth + 1, limits, memo)?;
+        tris = tris.saturating_add(t);
+        inst = inst.saturating_add(i);
+        height = height.max(h + 1);
+        if tris > limits.max_triangles {
+            return Err(GeometryError::limit(
+                "трикутників GLB після розгортання сцени",
+                tris,
+                limits.max_triangles,
+            ));
+        }
+        if inst > limits.max_glb_instances {
+            return Err(GeometryError::limit(
+                "інстансів вузлів GLB",
+                inst,
+                limits.max_glb_instances,
+            ));
+        }
+    }
+    memo[idx] = NodeState::Done(tris, inst, height);
+    Ok((tris, inst, height))
+}
+
+/// Парсить GLB з явними лімітами. Очікувана кількість трикутників і інстансів
+/// рахується до алокації та до фактичного розгортання.
+pub fn parse_glb_with_limits(
+    data: &[u8],
+    limits: &ImportLimits,
+) -> Result<TriMesh, GeometryError> {
+    if data.len() > limits.max_input_bytes {
+        return Err(GeometryError::limit(
+            "розмір GLB, байт",
+            data.len() as u64,
+            limits.max_input_bytes as u64,
+        ));
+    }
     let g = gltf::Gltf::from_slice(data).map_err(glb_err)?;
     let blob = g.blob.as_deref();
     let doc = &g.document;
     let mut out = TriMesh::default();
 
     let scene = doc.default_scene().or_else(|| doc.scenes().next());
-    match scene {
-        Some(scene) => {
-            for node in scene.nodes() {
-                visit(&node, &IDENTITY, blob, &mut out, 0)?;
-            }
-        }
-        None => {
+    let mut memo = vec![NodeState::Unvisited; doc.nodes().len()];
+    let mut total_tris = 0u64;
+    let mut total_inst = 0u64;
+    let roots: Vec<gltf::Node<'_>> = match &scene {
+        Some(sc) => sc.nodes().collect(),
+        None => doc.nodes().collect(),
+    };
+    for node in &roots {
+        if scene.is_some() {
+            let (t, i, _) = analyze_node(node, 0, limits, &mut memo)?;
+            total_tris = total_tris.saturating_add(t);
+            total_inst = total_inst.saturating_add(i);
+        } else {
             // Без сцен: усі mesh-вузли без батьківських перетворень.
-            for node in doc.nodes() {
-                visit_one(&node, &IDENTITY, blob, &mut out)?;
-            }
+            total_tris = total_tris
+                .saturating_add(node_triangles(node, limits.max_triangles)?);
+            total_inst = total_inst.saturating_add(1);
+        }
+        if total_tris > limits.max_triangles {
+            return Err(GeometryError::limit(
+                "трикутників GLB після розгортання сцени",
+                total_tris,
+                limits.max_triangles,
+            ));
+        }
+        if total_inst > limits.max_glb_instances {
+            return Err(GeometryError::limit(
+                "інстансів вузлів GLB",
+                total_inst,
+                limits.max_glb_instances,
+            ));
+        }
+    }
+    let expected = usize::try_from(total_tris.saturating_mul(3))
+        .map_err(|_| GeometryError::OutOfMemory(total_tris.saturating_mul(36)))?;
+    out.vertices
+        .try_reserve_exact(expected)
+        .map_err(|_| GeometryError::OutOfMemory(total_tris.saturating_mul(36)))?;
+
+    if scene.is_some() {
+        for node in &roots {
+            visit(node, &IDENTITY, blob, &mut out, 0, limits)?;
+        }
+    } else {
+        for node in &roots {
+            visit_one(node, &IDENTITY, blob, &mut out, limits)?;
         }
     }
     if out.vertices.is_empty() {
@@ -70,14 +213,16 @@ fn visit(
     blob: Option<&[u8]>,
     out: &mut TriMesh,
     depth: usize,
+    limits: &ImportLimits,
 ) -> Result<(), GeometryError> {
-    if depth > MAX_DEPTH {
+    // Глибина/цикли/розмір вже перевірені analyze_node; тут — страховка.
+    if depth > limits.max_glb_depth {
         return Err(glb_err("занадто глибока ієрархія вузлів"));
     }
     let m = mul(parent, &node.transform().matrix());
-    visit_one(node, &m, blob, out)?;
+    visit_one(node, &m, blob, out, limits)?;
     for child in node.children() {
-        visit(&child, &m, blob, out, depth + 1)?;
+        visit(&child, &m, blob, out, depth + 1, limits)?;
     }
     Ok(())
 }
@@ -87,6 +232,7 @@ fn visit_one(
     world: &M4,
     blob: Option<&[u8]>,
     out: &mut TriMesh,
+    limits: &ImportLimits,
 ) -> Result<(), GeometryError> {
     let Some(mesh) = node.mesh() else {
         return Ok(());
@@ -115,6 +261,13 @@ fn visit_one(
                 .ok_or_else(|| glb_err(format!("індекс {i} поза діапазоном POSITION")))
         };
         let start = out.vertices.len();
+        if (start as u64) / 3 + prim_triangles(&prim, limits.max_triangles)? > limits.max_triangles {
+            return Err(GeometryError::limit(
+                "трикутників GLB",
+                (start as u64) / 3,
+                limits.max_triangles,
+            ));
+        }
         match mode {
             Mode::Triangles => {
                 for tri in indices.chunks_exact(3) {
@@ -223,6 +376,82 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         assert_eq!(parse_glb(&bytes), Ok(m));
+    }
+
+    /// DAG: 24 рівні вузлів, кожен має двох дітей, що вказують на ОДИН наступний вузол
+    /// (2^24 шляхів до листка з мешем) — дерево-обхід дав би мільярди вершин.
+    fn dag_glb(levels: usize, cycle: bool) -> Vec<u8> {
+        let mut bin = Vec::new();
+        for v in [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]] {
+            for c in v {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let mut nodes = Vec::new();
+        for i in 0..levels {
+            nodes.push(format!("{{\"children\":[{},{}]}}", i + 1, i + 1));
+        }
+        let leaf = if cycle {
+            "{\"mesh\":0,\"children\":[0]}".to_string()
+        } else {
+            "{\"mesh\":0}".to_string()
+        };
+        nodes.push(leaf);
+        let json = format!(
+            concat!(
+                "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],",
+                "\"nodes\":[{nodes}],",
+                "\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0}}}}]}}],",
+                "\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}}],",
+                "\"bufferViews\":[{{\"buffer\":0,\"byteLength\":36}}],",
+                "\"buffers\":[{{\"byteLength\":36}}]}}"
+            ),
+            nodes = nodes.join(",")
+        );
+        match pack(json, bin) {
+            Ok(g) => g,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn dag_bomb_is_rejected_fast() {
+        let glb = dag_glb(24, false);
+        assert!(glb.len() < 4096);
+        let t = std::time::Instant::now();
+        let r = parse_glb(&glb);
+        assert!(
+            matches!(r, Err(GeometryError::LimitExceeded { .. })),
+            "{r:?}"
+        );
+        assert!(t.elapsed().as_secs_f32() < 1.0);
+    }
+
+    #[test]
+    fn small_dag_is_expanded() {
+        // 3 рівні => 2^3 = 8 інстансів листка => 8 трикутників.
+        let m = parse_glb(&dag_glb(3, false));
+        assert_eq!(m.map(|m| m.triangle_count()), Ok(8));
+    }
+
+    #[test]
+    fn cycle_is_rejected() {
+        assert!(matches!(
+            parse_glb(&dag_glb(2, true)),
+            Err(GeometryError::Glb(_))
+        ));
+    }
+
+    #[test]
+    fn depth_limit() {
+        let lim = ImportLimits {
+            max_glb_depth: 2,
+            ..ImportLimits::default()
+        };
+        assert!(matches!(
+            parse_glb_with_limits(&dag_glb(5, false), &lim),
+            Err(GeometryError::Glb(_))
+        ));
     }
 
     #[test]

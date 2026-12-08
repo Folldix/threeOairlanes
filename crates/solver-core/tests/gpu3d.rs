@@ -514,3 +514,44 @@ fn divergence_is_reported_as_typed_error() {
         other => panic!("unexpected: {other:?}"),
     }
 }
+
+/// `Re_cell` у метаданих стану, прапорець ризику TRT та backpressure (`step_bounded`).
+#[test]
+fn re_cell_trt_risk_and_backpressure() {
+    let Some(ctx) = ctx() else { return };
+    let (nx, ny, nz) = (32u32, 16u32, 16u32);
+    let mut cfg = Config3D::new(nx, ny, nz, vec![0; (nx * ny * nz) as usize]);
+    cfg.u_inlet_lattice = 0.05;
+    cfg.nu_lattice = 0.01; // Re_cell = 5
+    cfg.force_readback_interval = 50;
+    assert!((cfg.cell_reynolds() - 5.0).abs() < 1e-5);
+    assert!(!cfg.trt_risk() && cfg.validate_warnings().is_empty());
+    let mut sim = make(ctx.clone(), cfg);
+    let st = run(&mut sim, 100).unwrap();
+    assert!(st.iter().all(|s| (s.re_cell - 5.0).abs() < 1e-4 && !s.trt_risk));
+
+    // Backpressure: ніколи більше 2 порцій у польоті.
+    pollster::block_on(async {
+        for _ in 0..20 {
+            sim.step_bounded(10, 2).await.unwrap();
+            assert!(sim.in_flight() <= 2, "in_flight = {}", sim.in_flight());
+        }
+        sim.wait_idle().await.unwrap();
+    });
+    assert_eq!(sim.in_flight(), 0);
+
+    // Re_cell = 10 > 7: попередження та прапорець у Stats.
+    let mut cfg = Config3D::new(nx, ny, nz, vec![0; (nx * ny * nz) as usize]);
+    cfg.u_inlet_lattice = 0.05;
+    cfg.nu_lattice = 0.005;
+    cfg.force_readback_interval = 50;
+    assert!(cfg.trt_risk());
+    assert_eq!(cfg.validate_warnings().len(), 1);
+    assert!(cfg.validate().is_ok(), "це попередження, не помилка");
+    let mut sim = make(ctx, cfg);
+    let st = run(&mut sim, 100).unwrap();
+    let last = st.last().unwrap();
+    assert!((last.re_cell - 10.0).abs() < 1e-3 && last.trt_risk);
+    // Рівномірний потік: усі рідкі комірки мають |u|/nu = 10 > 7.
+    assert!(last.trt_risk_cells > 0);
+}

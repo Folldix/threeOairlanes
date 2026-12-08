@@ -110,13 +110,33 @@ pub fn set_particles(
 
 /// Зберігає довільну маску перешкоди: тіло — сирий `Uint8Array` довжиною `nx*ny*nz`
 /// (`x + nx*(y + ny*z)`, 1 = тверде). Далі `init_simulation` з `useStoredMask: true`.
+///
+/// `async`: команда виконується в async-рантаймі, а не в головному потоці UI. Тіло запиту
+/// належить IPC-шару (`Request` позичає його), тож рівно ОДНЕ копіювання у власний буфер
+/// неминуче; далі буфер переїжджає (move) у `spawn_blocking` для перевірки й збереження в
+/// `Arc` — без повторних клонів і без блокування рантайму.
 #[tauri::command]
-pub fn load_obstacle_mask(masks: State<'_, MaskStore>, request: Request<'_>) -> Result<u64, String> {
+pub async fn load_obstacle_mask(
+    masks: State<'_, MaskStore>,
+    request: Request<'_>,
+) -> Result<u64, String> {
     let InvokeBody::Raw(raw) = request.body() else {
         return Err("очікувалось бінарне тіло (Uint8Array)".into());
     };
-    let n = raw.len() as u64;
-    *masks.0.lock().map_err(lock_err)? = Some(Arc::new(raw.clone()));
+    if raw.is_empty() {
+        return Err("порожня маска".into());
+    }
+    let bytes: Vec<u8> = raw.to_vec();
+    let arc = blocking(move || {
+        // Верхня межа: 32-бітна адресація D3Q19 (n * 19 < 2^32).
+        if bytes.len() as u64 > u64::from(u32::MAX) / 19 {
+            return Err(format!("маска завелика: {} байт", bytes.len()));
+        }
+        Ok(Arc::new(bytes))
+    })
+    .await?;
+    let n = arc.len() as u64;
+    *masks.0.lock().map_err(lock_err)? = Some(arc);
     Ok(n)
 }
 

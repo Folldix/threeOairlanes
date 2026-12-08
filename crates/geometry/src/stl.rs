@@ -1,6 +1,7 @@
 //! Парсер STL: бінарний (основний) та простий ASCII.
 
 use crate::error::GeometryError;
+use crate::limits::ImportLimits;
 use crate::mesh::TriMesh;
 
 const HEADER: usize = 80;
@@ -27,15 +28,38 @@ pub fn is_ascii_stl(data: &[u8]) -> bool {
 
 /// Парсить STL (автоматично визначає бінарний/ASCII формат).
 pub fn parse_stl(data: &[u8]) -> Result<TriMesh, GeometryError> {
+    parse_stl_with_limits(data, &ImportLimits::default())
+}
+
+/// Те саме з явними лімітами.
+pub fn parse_stl_with_limits(
+    data: &[u8],
+    limits: &ImportLimits,
+) -> Result<TriMesh, GeometryError> {
+    if data.len() > limits.max_input_bytes {
+        return Err(GeometryError::limit(
+            "розмір STL, байт",
+            data.len() as u64,
+            limits.max_input_bytes as u64,
+        ));
+    }
     if is_ascii_stl(data) {
-        parse_ascii(data)
+        parse_ascii_with_limits(data, limits)
     } else {
-        parse_binary(data)
+        parse_binary_with_limits(data, limits)
     }
 }
 
 /// Парсить бінарний STL.
 pub fn parse_binary(data: &[u8]) -> Result<TriMesh, GeometryError> {
+    parse_binary_with_limits(data, &ImportLimits::default())
+}
+
+/// Бінарний STL з лімітами: заявлена кількість перевіряється до алокації.
+pub fn parse_binary_with_limits(
+    data: &[u8],
+    limits: &ImportLimits,
+) -> Result<TriMesh, GeometryError> {
     if data.len() < HEADER + 4 {
         return Err(GeometryError::StlTooShort(data.len()));
     }
@@ -47,6 +71,13 @@ pub fn parse_binary(data: &[u8]) -> Result<TriMesh, GeometryError> {
             expected,
             actual: data.len(),
         });
+    }
+    if u64::from(n) > limits.max_triangles {
+        return Err(GeometryError::limit(
+            "трикутників STL",
+            u64::from(n),
+            limits.max_triangles,
+        ));
     }
     if n == 0 {
         return Err(GeometryError::EmptyMesh);
@@ -67,12 +98,42 @@ pub fn parse_binary(data: &[u8]) -> Result<TriMesh, GeometryError> {
 
 /// Парсить ASCII STL (рядки `vertex x y z`).
 pub fn parse_ascii(data: &[u8]) -> Result<TriMesh, GeometryError> {
+    parse_ascii_with_limits(data, &ImportLimits::default())
+}
+
+/// ASCII STL з лімітами на байти, рядки та трикутники.
+pub fn parse_ascii_with_limits(
+    data: &[u8],
+    limits: &ImportLimits,
+) -> Result<TriMesh, GeometryError> {
+    if data.len() > limits.max_input_bytes {
+        return Err(GeometryError::limit(
+            "розмір STL, байт",
+            data.len() as u64,
+            limits.max_input_bytes as u64,
+        ));
+    }
+    let max_vertices = limits.max_triangles.saturating_mul(3);
     let text = std::str::from_utf8(data).map_err(|e| GeometryError::StlAscii(e.to_string()))?;
     let mut vertices = Vec::new();
-    for line in text.lines() {
+    for (ln, line) in text.lines().enumerate() {
+        if ln >= limits.max_text_lines {
+            return Err(GeometryError::limit(
+                "рядків ASCII STL",
+                ln as u64 + 1,
+                limits.max_text_lines as u64,
+            ));
+        }
         let mut it = line.split_whitespace();
         if it.next() != Some("vertex") {
             continue;
+        }
+        if vertices.len() as u64 >= max_vertices {
+            return Err(GeometryError::limit(
+                "трикутників STL",
+                vertices.len() as u64 / 3 + 1,
+                limits.max_triangles,
+            ));
         }
         let mut v = [0.0f32; 3];
         for c in &mut v {
@@ -156,6 +217,53 @@ mod tests {
     fn ascii_parses() {
         let s = "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 2\nendloop\nendfacet\nendsolid t\n";
         assert_eq!(parse_stl(s.as_bytes()), Ok(tri()));
+    }
+
+    #[test]
+    fn binary_declared_count_over_limit_is_rejected_before_alloc() {
+        let mut bytes = write_binary(&tri());
+        bytes[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            parse_binary(&bytes),
+            Err(GeometryError::StlSizeMismatch { .. })
+        ));
+        let lim = ImportLimits {
+            max_triangles: 0,
+            ..ImportLimits::default()
+        };
+        assert!(matches!(
+            parse_binary_with_limits(&write_binary(&tri()), &lim),
+            Err(GeometryError::LimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn ascii_limits() {
+        let s = "solid t\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 2\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 2\n";
+        let lim = ImportLimits {
+            max_triangles: 1,
+            ..ImportLimits::default()
+        };
+        assert!(matches!(
+            parse_stl_with_limits(s.as_bytes(), &lim),
+            Err(GeometryError::LimitExceeded { .. })
+        ));
+        let lim = ImportLimits {
+            max_text_lines: 3,
+            ..ImportLimits::default()
+        };
+        assert!(matches!(
+            parse_stl_with_limits(s.as_bytes(), &lim),
+            Err(GeometryError::LimitExceeded { .. })
+        ));
+        let lim = ImportLimits {
+            max_input_bytes: 10,
+            ..ImportLimits::default()
+        };
+        assert!(matches!(
+            parse_stl_with_limits(s.as_bytes(), &lim),
+            Err(GeometryError::LimitExceeded { .. })
+        ));
     }
 
     #[test]

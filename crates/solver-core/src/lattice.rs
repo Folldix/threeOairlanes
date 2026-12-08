@@ -90,14 +90,33 @@ pub fn wgsl_header() -> String {
 pub fn wgsl_step_fn() -> String {
     use std::fmt::Write;
     let mut s = String::new();
+    // Локальна швидкість комірки на відкритій межі (нормальна компонента freestream).
+    s.push_str("fn wall_local_velocity(id: u32) -> vec3<f32> {\n\tlet n = p.n_cells;\n");
+    let rho_sum: String = (0..Q).map(|i| format!("f_in[{i}u * n + id]")).collect::<Vec<_>>().join(" + ");
+    let _ = writeln!(s, "\tlet rho = {rho_sum};");
+    for (name, a) in [("mx", 0), ("my", 1), ("mz", 2)] {
+        let mut t = String::from("0.0");
+        for (i, c) in C.iter().enumerate() {
+            match c[a] {
+                0 => {}
+                1 => {
+                    let _ = write!(t, " + f_in[{i}u * n + id]");
+                }
+                _ => {
+                    let _ = write!(t, " - f_in[{i}u * n + id]");
+                }
+            }
+        }
+        let _ = writeln!(s, "\tlet {name} = {t};");
+    }
+    s.push_str("\treturn vec3<f32>(mx, my, mz) / rho;\n}\n\n");
     s.push_str(
         "fn collide_stream(id: u32, x: i32, y: i32, z: i32) {\n\
          \tlet n = p.n_cells;\n\
          \tlet on_wall = y == 0 || y == i32(p.ny) - 1 || z == 0 || z == i32(p.nz) - 1;\n\
-         \tvar rho_c = 1.0;\n\
+         \tvar u_c = vec3<f32>(0.0);\n\
          \tif (on_wall && (p.y_mode == 3u || p.z_mode == 3u)) {\n\
-         \t\trho_c = 0.0;\n\
-         \t\tfor (var q = 0u; q < 19u; q++) { rho_c += f_in[q * n + id]; }\n\
+         \t\tu_c = wall_local_velocity(id);\n\
          \t}\n\
          \tvar f: array<f32, 19>;\n\
          \tf[0] = f_in[id];\n",
@@ -105,7 +124,7 @@ pub fn wgsl_step_fn() -> String {
     for (i, c) in C.iter().copied().enumerate().skip(1) {
         let _ = writeln!(
             s,
-            "\tf[{i}] = pull({i}u, {w:.9}, {cx}, {cy}, {cz}, {o}u, {my}u, {mz}u, {myz}u, id, x, y, z, rho_c);",
+            "\tf[{i}] = pull({i}u, {w:.9}, {cx}, {cy}, {cz}, {o}u, {my}u, {mz}u, {myz}u, id, x, y, z, u_c);",
             w = weight(i),
             cx = c[0],
             cy = c[1],

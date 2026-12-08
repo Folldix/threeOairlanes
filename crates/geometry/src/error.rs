@@ -19,6 +19,12 @@ pub enum GeometryError {
     Obj { line: usize, msg: String },
     #[error("GLB: {0}")]
     Glb(String),
+    #[error("перевищено ліміт імпорту ({what}): {value} > {limit}")]
+    LimitExceeded {
+        what: &'static str,
+        value: u64,
+        limit: u64,
+    },
     #[error("невідомий або непідтримуваний формат геометрії: {0}")]
     UnsupportedFormat(String),
     #[error("сітка не містить трикутників")]
@@ -36,6 +42,10 @@ pub enum GeometryError {
 }
 
 impl GeometryError {
+    pub(crate) fn limit(what: &'static str, value: u64, limit: u64) -> Self {
+        GeometryError::LimitExceeded { what, value, limit }
+    }
+
     /// Стабільний машиночитний код варіанта (для UI/IPC).
     pub fn kind(&self) -> &'static str {
         match self {
@@ -44,6 +54,7 @@ impl GeometryError {
             | GeometryError::StlAscii(_) => "Stl",
             GeometryError::Obj { .. } => "Obj",
             GeometryError::Glb(_) => "Glb",
+            GeometryError::LimitExceeded { .. } => "LimitExceeded",
             GeometryError::UnsupportedFormat(_) => "UnsupportedFormat",
             GeometryError::EmptyMesh => "EmptyMesh",
             GeometryError::NonFiniteVertex(_) => "NonFiniteVertex",

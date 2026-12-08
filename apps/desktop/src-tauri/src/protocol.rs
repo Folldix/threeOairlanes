@@ -110,6 +110,10 @@ pub struct SimConfigDto {
     #[serde(default)]
     pub sideslip_deg: f32,
     pub wall_boundary: Option<WallBoundaryDto>,
+    /// Перевизначення для стінок y (без нього = `wallBoundary`).
+    pub wall_boundary_y: Option<WallBoundaryDto>,
+    /// Перевизначення для стінок z (без нього = `wallBoundary`).
+    pub wall_boundary_z: Option<WallBoundaryDto>,
     pub collision: Option<CollisionDto>,
     /// Для сфери типово `2r`; для моделі — з розміщення.
     pub char_length_cells: Option<f32>,
@@ -160,6 +164,10 @@ pub struct StatsEvent {
     pub fy: f32,
     pub fz: f32,
     pub mlups: f32,
+    /// Коміркове число Рейнольдса `|u_in|/ν`.
+    pub re_cell: f32,
+    /// `reCell > 7` або є комірки з локальним `|u|/ν > 7`.
+    pub trt_risk: bool,
 }
 
 impl From<Stats3D> for StatsEvent {
@@ -173,6 +181,8 @@ impl From<Stats3D> for StatsEvent {
             fy: s.fy,
             fz: s.fz,
             mlups: s.mlups,
+            re_cell: s.re_cell,
+            trt_risk: s.trt_risk,
         }
     }
 }
@@ -223,6 +233,8 @@ pub enum StateEvent {
         ref_area_cells: f32,
         #[serde(skip_serializing_if = "Option::is_none")]
         placement_scale: Option<f32>,
+        /// Нефатальні попередження конфігурації (напр. `Re_cell > 7`).
+        warnings: Vec<String>,
     },
     Running,
     Paused,

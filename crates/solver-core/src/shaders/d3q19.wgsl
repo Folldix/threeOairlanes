@@ -10,7 +10,7 @@ struct Params {
     row_stride: u32,   // потоків у одному ряду dispatch (64 * 65535)
     n_partials: u32,   // кількість workgroup-ів редукції
     y_mode: u32,       // стінки y: 0 periodic, 1 free-slip, 2 no-slip, 3 freestream
-    z_mode: u32,       // стінки z (зараз = y_mode)
+    z_mode: u32,       // стінки z (незалежно від y_mode)
     omega_p: f32, omega_m: f32,
     ux: f32, uy: f32,  // вектор швидкості набігаючого потоку (вже повернутий на alpha, beta)
     uz: f32,
@@ -28,7 +28,8 @@ struct Params {
     rng_seed: u32,
     particle_dt: f32,  // кроків решітки за один виклик адвекції
     max_age: f32,      // 0 = без обмеження віку
-    pad0: u32, pad1: u32, pad2: u32, pad3: u32,
+    risk_u2: f32,      // (7 nu)^2: поріг |u|^2 для Re_cell > 7
+    pad1: u32, pad2: u32, pad3: u32,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -111,32 +112,40 @@ fn step(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // Pull однієї популяції `i` (усі аргументи, крім координат, — константи часу компіляції).
 // Стінки y/z: 0 periodic, 1 free-slip (дзеркало), 2 no-slip (bounce-back),
-// 3 freestream (рівноважна популяція при вектор-швидкості входу та локальній густині).
+// 3 freestream (рівновага при rho = 1, тангенціальна швидкість = U_inf, нормальна = локальна).
 fn pull(i: u32, w: f32, cx: i32, cy: i32, cz: i32, opp: u32, my: u32, mz: u32, myz: u32,
-        id: u32, x: i32, y: i32, z: i32, rho_c: f32) -> f32 {
+        id: u32, x: i32, y: i32, z: i32, u_c: vec3<f32>) -> f32 {
     let n = p.n_cells;
     var sy = y - cy;
     var sz = z - cz;
     var mir_y = false;
     var mir_z = false;
     var bounce = false;
-    var far = false;
+    var far_y = false;
+    var far_z = false;
+    var out_y = 0.0; // знак зовнішньої нормалі межі, що перетинається
+    var out_z = 0.0;
     if (sy < 0 || sy >= i32(p.ny)) {
         if (p.y_mode == 0u) { sy = (sy + i32(p.ny)) % i32(p.ny); }
         else if (p.y_mode == 1u) { mir_y = true; }
         else if (p.y_mode == 2u) { bounce = true; }
-        else { far = true; }
+        else { far_y = true; out_y = select(1.0, -1.0, sy < 0); }
     }
     if (sz < 0 || sz >= i32(p.nz)) {
         if (p.z_mode == 0u) { sz = (sz + i32(p.nz)) % i32(p.nz); }
         else if (p.z_mode == 1u) { mir_z = true; }
         else if (p.z_mode == 2u) { bounce = true; }
-        else { far = true; }
+        else { far_z = true; out_z = select(1.0, -1.0, sz < 0); }
     }
-    if (far) {
-        let u = u_in();
+    if (far_y || far_z) {
+        // Тангенціальні компоненти = U_inf. Нормальна: при ВИТІКАННІ (u·n > 0) — локальна
+        // (екстраполяція), при ВТІКАННІ — з U_inf (інакше позитивний зворотний зв'язок
+        // «струмінь втікання» нестійкий).
+        var u = u_in();
+        if (far_y && out_y * u_c.y > 0.0) { u.y = u_c.y; }
+        if (far_z && out_z * u_c.z > 0.0) { u.z = u_c.z; }
         let cu = f32(cx) * u.x + f32(cy) * u.y + f32(cz) * u.z;
-        return w * rho_c * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * dot(u, u));
+        return w * (1.0 + 3.0 * cu + 4.5 * cu * cu - 1.5 * dot(u, u));
     }
     if (bounce) { return f_in[opp * n + id]; }
     if (mir_y && mir_z) { return f_in[myz * n + id]; }
@@ -160,7 +169,7 @@ fn trt_pair(a: f32, b: f32, w: f32, c: vec3<f32>, rho: f32, u: vec3<f32>, usq: f
 }
 
 // ------------------------------------------- редукція (сили, діагностика, маса)
-// partials[2*wg]   = (Fx, Fy, Fz, 0)
+// partials[2*wg]   = (Fx, Fy, Fz, кількість комірок з Re_cell > 7)
 // partials[2*wg+1] = (nonfinite, unstable, sum(rho-1), fluid_count)
 var<workgroup> sha: array<vec4<f32>, 64>;
 var<workgroup> shb: array<vec4<f32>, 64>;
@@ -228,6 +237,7 @@ fn force_partials(
         }
         var bad_nf = 0.0;
         var bad_unstable = 0.0;
+        var risk = 0.0;
         if (is_nonfinite(rho) || is_nonfinite(m.x) || is_nonfinite(m.y) || is_nonfinite(m.z)) {
             bad_nf = 1.0;
             F = vec3<f32>(0.0);
@@ -235,8 +245,9 @@ fn force_partials(
         } else {
             let u = m / rho;
             if (rho < 0.1 || rho > 10.0 || dot(u, u) > 0.33) { bad_unstable = 1.0; }
+            if (dot(u, u) > p.risk_u2) { risk = 1.0; }
         }
-        a = vec4<f32>(F, 0.0);
+        a = vec4<f32>(F, risk);
         b = vec4<f32>(bad_nf, bad_unstable, rho - 1.0, 1.0);
     }
     reduce_write(lid, wid, a, b);

@@ -1,6 +1,7 @@
 //! Єдина точка входу для імпорту геометрії з байтів.
 
 use crate::error::GeometryError;
+use crate::limits::ImportLimits;
 use crate::mesh::TriMesh;
 use crate::{glb, obj, stl};
 
@@ -43,11 +44,27 @@ impl GeometryFormat {
     }
 }
 
-/// Парсить геометрію заданого формату.
+/// Парсить геометрію заданого формату зі стандартними лімітами.
 pub fn parse_geometry(data: &[u8], format: GeometryFormat) -> Result<TriMesh, GeometryError> {
+    parse_geometry_with_limits(data, format, &ImportLimits::default())
+}
+
+/// Парсить геометрію з явними лімітами (розмір вхідних даних перевіряється тут).
+pub fn parse_geometry_with_limits(
+    data: &[u8],
+    format: GeometryFormat,
+    limits: &ImportLimits,
+) -> Result<TriMesh, GeometryError> {
+    if data.len() > limits.max_input_bytes {
+        return Err(GeometryError::limit(
+            "розмір файлу, байт",
+            data.len() as u64,
+            limits.max_input_bytes as u64,
+        ));
+    }
     match format {
-        GeometryFormat::Stl => stl::parse_stl(data),
-        GeometryFormat::Obj => obj::parse_obj(data),
-        GeometryFormat::Glb => glb::parse_glb(data),
+        GeometryFormat::Stl => stl::parse_stl_with_limits(data, limits),
+        GeometryFormat::Obj => obj::parse_obj_with_limits(data, limits),
+        GeometryFormat::Glb => glb::parse_glb_with_limits(data, limits),
     }
 }

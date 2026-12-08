@@ -8,7 +8,19 @@
 //!   — `obstacleMask`: `nx*ny*nz` байт, `i = x + nx*(y + ny*z)`, 1 = тверде. Альтернатива —
 //!   `config.sphere = {cx, cy, cz, r}` (комірки). Розмір сітки валідується ДО алокації маски.
 //! * `step(n: number): void` — не чекає GPU; читання сил раз на `forceReadbackInterval` кроків.
-//! * `stats(): Stats | undefined` — неблокуюче: `step, cd, cl, cs, fx, fy, fz, mlups`.
+//!   Без backpressure: для циклу у воркері використовуйте `stepAsync`.
+//! * `async stepAsync(n: number, maxInFlight?: number): Promise<void>` — backpressure: якщо в
+//!   черзі GPU уже `maxInFlight` (типово 2, мін. 1) незавершених порцій, спершу чекає
+//!   (`queue.onSubmittedWorkDone`), потім відправляє `n` кроків і повертається одразу
+//!   (не чекаючи власної порції). Типовий цикл воркера: `while (running) { await
+//!   solver.stepAsync(8); const s = solver.stats(); if (s) postMessage(s); }`.
+//! * `async waitIdle(): Promise<void>` — чекає завершення всієї відправленої роботи GPU.
+//! * `inFlight(): number` — кількість відправлених, але не завершених порцій.
+//! * `stats(): Stats | undefined` — неблокуюче: `step, cd, cl, cs, fx, fy, fz, mlups, reCell,
+//!   trtRisk, trtRiskCells`. `reCell = |u_in|/ν`; `trtRisk` — `reCell > 7` або на GPU знайдено
+//!   комірки з локальним `|u|/ν > 7`.
+//! * `warnings(): string[]` — нефатальні попередження конфігурації (напр. `Re_cell > 7`);
+//!   `reCell(): number` — коміркове число Рейнольдса за поточною швидкістю входу.
 //! * `async slice({axis: "xy"|"xz"|"yz", index: number, field: "speed"|"ux"|"uy"|"uz"|"cp"|"vorticity"})
 //!   : Promise<Float32Array | Uint16Array>` — `Uint16Array` (сирі біти IEEE half), якщо
 //!   `sliceFormat: "f16"`. Розмір `sliceDims(axis)`, індекс `ox + w*oy`.
@@ -33,7 +45,7 @@
 //! Помилки — `Error` з повідомленням `[Kind] текст`; `Kind` — один із
 //! `AdapterUnavailable | DeviceRequest | DeviceLost | Gpu | OutOfMemory | InvalidConfig |
 //! NonFinite | Diverged | Readback | Config` (солвер) та
-//! `Stl | Obj | Glb | UnsupportedFormat | EmptyMesh | NonFiniteVertex | Degenerate | InvalidGrid |
+//! `Stl | Obj | Glb | LimitExceeded | UnsupportedFormat | EmptyMesh | NonFiniteVertex | Degenerate | InvalidGrid |
 //! GridTooLarge` (геометрія).
 //!
 //! Методи з `&mut self` (особливо async) не можна викликати конкурентно: серіалізуйте
@@ -72,8 +84,12 @@ struct JsConfig {
     u_inlet: Option<f32>,
     angle_of_attack_deg: Option<f32>,
     sideslip_deg: Option<f32>,
-    /// "freeSlip" (типово) | "noSlip" | "periodic" | "freestream"
+    /// "freeSlip" (типово) | "noSlip" | "periodic" | "freestream" (для обох осей y та z)
     wall_boundary: Option<String>,
+    /// Перевизначення для стінок y (той самий набір значень); без нього = `wallBoundary`.
+    wall_boundary_y: Option<String>,
+    /// Перевизначення для стінок z; без нього = `wallBoundary`.
+    wall_boundary_z: Option<String>,
     char_length_cells: Option<f32>,
     ref_area_cells: Option<f32>,
     force_readback_interval: Option<u32>,
@@ -114,12 +130,32 @@ pub struct Stats {
     pub fy: f32,
     pub fz: f32,
     pub mlups: f32,
+    /// Коміркове число Рейнольдса `|u_in|/ν` (поріг ризику TRT = 7).
+    #[wasm_bindgen(js_name = reCell)]
+    pub re_cell: f32,
+    /// `reCell > 7` або знайдено комірки з локальним `|u|/ν > 7`.
+    #[wasm_bindgen(js_name = trtRisk)]
+    pub trt_risk: bool,
+    /// Кількість рідких комірок із локальним `|u|/ν > 7` (рахується на GPU).
+    #[wasm_bindgen(js_name = trtRiskCells)]
+    pub trt_risk_cells: u32,
 }
 
 /// LBM-розв'язувач D3Q19 на WebGPU.
 #[wasm_bindgen]
 pub struct Solver {
     sim: Simulation3D,
+}
+
+fn parse_wall(s: Option<&str>, name: &str) -> Result<Option<WallBoundary>, JsError> {
+    Ok(match s {
+        None => None,
+        Some("freeSlip") => Some(WallBoundary::FreeSlip),
+        Some("noSlip") => Some(WallBoundary::NoSlip),
+        Some("periodic") => Some(WallBoundary::Periodic),
+        Some("freestream") => Some(WallBoundary::Freestream),
+        Some(o) => return Err(js_err("Config", format!("{name}: {o}"))),
+    })
 }
 
 fn parse_axis(s: &str) -> Result<SliceAxis, JsError> {
@@ -229,13 +265,10 @@ impl Solver {
             Some("bgk") => Collision::Bgk,
             Some(o) => return Err(js_err("Config", format!("collision: {o}"))),
         };
-        cfg.wall_boundary = match c.wall_boundary.as_deref() {
-            None | Some("freeSlip") => WallBoundary::FreeSlip,
-            Some("noSlip") => WallBoundary::NoSlip,
-            Some("periodic") => WallBoundary::Periodic,
-            Some("freestream") => WallBoundary::Freestream,
-            Some(o) => return Err(js_err("Config", format!("wallBoundary: {o}"))),
-        };
+        cfg.wall_boundary = parse_wall(c.wall_boundary.as_deref(), "wallBoundary")?
+            .unwrap_or(WallBoundary::FreeSlip);
+        cfg.wall_boundary_y = parse_wall(c.wall_boundary_y.as_deref(), "wallBoundaryY")?;
+        cfg.wall_boundary_z = parse_wall(c.wall_boundary_z.as_deref(), "wallBoundaryZ")?;
         cfg.slice_format = match c.slice_format.as_deref() {
             None | Some("f32") => SliceFormat::F32,
             Some("f16") => SliceFormat::F16,
@@ -263,7 +296,43 @@ impl Solver {
             fy: s.fy,
             fz: s.fz,
             mlups: s.mlups,
+            re_cell: s.re_cell,
+            trt_risk: s.trt_risk,
+            trt_risk_cells: s.trt_risk_cells,
         }))
+    }
+
+    /// Backpressure-версія `step`: чекає, якщо в черзі GPU уже `maxInFlight` (типово 2)
+    /// незавершених порцій; відправляє `n` кроків і повертається, не чекаючи власної порції.
+    #[wasm_bindgen(js_name = stepAsync)]
+    pub async fn step_async(&mut self, n: u32, max_in_flight: Option<u32>) -> Result<(), JsError> {
+        self.sim
+            .step_bounded(n, max_in_flight.unwrap_or(2))
+            .await
+            .map_err(solver_err)
+    }
+
+    /// Чекає завершення всієї відправленої роботи GPU.
+    #[wasm_bindgen(js_name = waitIdle)]
+    pub async fn wait_idle(&self) -> Result<(), JsError> {
+        self.sim.wait_idle().await.map_err(solver_err)
+    }
+
+    /// Кількість відправлених, але ще не завершених порцій кроків.
+    #[wasm_bindgen(js_name = inFlight)]
+    pub fn in_flight(&self) -> u32 {
+        self.sim.in_flight()
+    }
+
+    /// Нефатальні попередження конфігурації (напр. `Re_cell > 7`), `string[]`.
+    pub fn warnings(&self) -> Vec<String> {
+        self.sim.config().validate_warnings()
+    }
+
+    /// Коміркове число Рейнольдса за поточною швидкістю входу.
+    #[wasm_bindgen(js_name = reCell)]
+    pub fn re_cell(&self) -> f32 {
+        self.sim.config().cell_reynolds()
     }
 
     /// 2D-зріз; див. опис модуля. Повертає `Float32Array` або `Uint16Array` (f16-біти).

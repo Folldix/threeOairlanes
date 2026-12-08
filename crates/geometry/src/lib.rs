@@ -12,6 +12,7 @@ pub mod cylinder;
 pub mod error;
 pub mod format;
 pub mod glb;
+pub mod limits;
 pub mod measure;
 pub mod mesh;
 pub mod obj;
@@ -22,7 +23,8 @@ pub mod transform;
 pub mod voxel;
 
 pub use error::GeometryError;
-pub use format::{GeometryFormat, parse_geometry};
+pub use format::{GeometryFormat, parse_geometry, parse_geometry_with_limits};
+pub use limits::ImportLimits;
 pub use measure::{GeometryInfo, analyze, analyze_angles, frontal_area, length_along};
 pub use mesh::{Aabb, Mat3, TriMesh};
 pub use topology::{ClosedReport, check_closed};

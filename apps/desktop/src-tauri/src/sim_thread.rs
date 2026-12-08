@@ -254,6 +254,8 @@ fn build_config(
     if let Some(w) = dto.wall_boundary {
         cfg.wall_boundary = w.into();
     }
+    cfg.wall_boundary_y = dto.wall_boundary_y.map(Into::into);
+    cfg.wall_boundary_z = dto.wall_boundary_z.map(Into::into);
     if let Some(c) = dto.collision {
         cfg.collision = c.into();
     }
@@ -272,10 +274,13 @@ fn build_config(
     if let Some(n) = dto.particle_lifetime_steps {
         cfg.particle_lifetime_steps = n;
     }
-    let angled = cfg.angle_of_attack_deg != 0.0 || cfg.sideslip_deg != 0.0;
-    if angled && cfg.wall_boundary != WallBoundary::Freestream {
+    // Кут атаки дає вертикальну (y), кут ковзання — бічну (z) нормальну компоненту потоку:
+    // відповідні стінки мають бути відкритими.
+    if (cfg.angle_of_attack_deg != 0.0 && cfg.wall_y() != WallBoundary::Freestream)
+        || (cfg.sideslip_deg != 0.0 && cfg.wall_z() != WallBoundary::Freestream)
+    {
         return Err(invalid(
-            "для ненульових кутів потрібно wallBoundary = \"freestream\"",
+            "для ненульових кутів потрібно wallBoundary = \"freestream\" (y для α, z для β)",
         ));
     }
     Ok((cfg, placement_scale))
@@ -295,6 +300,7 @@ fn init(
     let max_cells = max_cells_for_device(&ctx.device.limits());
     let (cfg, placement_scale) = build_config(dto, mesh, stored_mask, max_cells)?;
     let (char_len, ref_area) = (cfg.char_length_cells, cfg.ref_area_cells);
+    let warnings = cfg.validate_warnings();
     let has_particles = cfg.particle_count > 0;
     let particle_count = cfg.particle_count;
     let sim = pollster::block_on(Simulation3D::new(ctx.device, ctx.queue, cfg))?;
@@ -318,6 +324,7 @@ fn init(
         char_length_cells: char_len,
         ref_area_cells: ref_area,
         placement_scale,
+        warnings,
     }));
     Ok(Active {
         sim,

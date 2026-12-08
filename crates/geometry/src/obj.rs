@@ -3,6 +3,7 @@
 //! Решта директив (`vt`, `vn`, `g`, `o`, `usemtl`, ...) ігнорується.
 
 use crate::error::GeometryError;
+use crate::limits::ImportLimits;
 use crate::mesh::TriMesh;
 
 fn err(line: usize, msg: impl Into<String>) -> GeometryError {
@@ -14,16 +15,46 @@ fn err(line: usize, msg: impl Into<String>) -> GeometryError {
 
 /// Парсить OBJ з байтів (UTF-8).
 pub fn parse_obj(data: &[u8]) -> Result<TriMesh, GeometryError> {
+    parse_obj_with_limits(data, &ImportLimits::default())
+}
+
+/// OBJ з лімітами на байти, рядки, вершини та трикутники (після тріангуляції).
+pub fn parse_obj_with_limits(
+    data: &[u8],
+    limits: &ImportLimits,
+) -> Result<TriMesh, GeometryError> {
+    if data.len() > limits.max_input_bytes {
+        return Err(GeometryError::limit(
+            "розмір OBJ, байт",
+            data.len() as u64,
+            limits.max_input_bytes as u64,
+        ));
+    }
+    let max_out = limits.max_triangles.saturating_mul(3);
     let text = std::str::from_utf8(data).map_err(|e| err(0, e.to_string()))?;
     let mut verts: Vec<[f32; 3]> = Vec::new();
     let mut out: Vec<[f32; 3]> = Vec::new();
     let mut idx: Vec<usize> = Vec::new();
     for (ln, raw) in text.lines().enumerate() {
         let line = ln + 1;
+        if line > limits.max_text_lines {
+            return Err(GeometryError::limit(
+                "рядків OBJ",
+                line as u64,
+                limits.max_text_lines as u64,
+            ));
+        }
         let l = raw.split('#').next().unwrap_or("").trim();
         let mut it = l.split_whitespace();
         match it.next() {
             Some("v") => {
+                if verts.len() >= limits.max_obj_vertices {
+                    return Err(GeometryError::limit(
+                        "вершин OBJ",
+                        verts.len() as u64 + 1,
+                        limits.max_obj_vertices as u64,
+                    ));
+                }
                 let mut v = [0.0f32; 3];
                 for c in &mut v {
                     *c = it
@@ -57,6 +88,14 @@ pub fn parse_obj(data: &[u8]) -> Result<TriMesh, GeometryError> {
                 }
                 if idx.len() < 3 {
                     return Err(err(line, "грань має < 3 вершин"));
+                }
+                let add = 3 * (idx.len() as u64 - 2);
+                if out.len() as u64 + add > max_out {
+                    return Err(GeometryError::limit(
+                        "трикутників OBJ",
+                        (out.len() as u64 + add) / 3,
+                        limits.max_triangles,
+                    ));
                 }
                 for k in 1..idx.len() - 1 {
                     out.push(verts[idx[0]]);
@@ -105,6 +144,35 @@ mod tests {
         assert_eq!(m.vertices[5], [0.0, 1.0, 0.0]);
         assert_eq!(m.vertices[6], [0.0, 0.0, 0.0]);
         assert_eq!(m.vertices[8], [1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn limits_are_enforced() {
+        let s = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n";
+        let lim = ImportLimits {
+            max_triangles: 1,
+            ..ImportLimits::default()
+        };
+        assert!(matches!(
+            parse_obj_with_limits(s.as_bytes(), &lim),
+            Err(GeometryError::LimitExceeded { .. })
+        ));
+        let lim = ImportLimits {
+            max_obj_vertices: 2,
+            ..ImportLimits::default()
+        };
+        assert!(matches!(
+            parse_obj_with_limits(s.as_bytes(), &lim),
+            Err(GeometryError::LimitExceeded { .. })
+        ));
+        let lim = ImportLimits {
+            max_text_lines: 2,
+            ..ImportLimits::default()
+        };
+        assert!(matches!(
+            parse_obj_with_limits(s.as_bytes(), &lim),
+            Err(GeometryError::LimitExceeded { .. })
+        ));
     }
 
     #[test]
