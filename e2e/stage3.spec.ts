@@ -122,3 +122,106 @@ test.describe("Етап 3, крок 3", () => {
     await page.screenshot({ path: `${SHOTS}/download.png`, fullPage: true });
   });
 });
+
+/** Проба головного потоку: інтервали rAF, long tasks (>50 мс, фільтруємо >200 мс) і зміни лічильника кроків. */
+async function installProbe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __probe: { maxGap: number; frames: number; long: number[]; steps: number[]; stop: boolean } };
+    const probe = { maxGap: 0, frames: 0, long: [] as number[], steps: [] as number[], stop: false };
+    w.__probe = probe;
+    let last = performance.now();
+    const tick = (t: number) => {
+      probe.maxGap = Math.max(probe.maxGap, t - last);
+      last = t;
+      probe.frames++;
+      if (!probe.stop) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) probe.long.push(e.duration);
+    }).observe({ type: "longtask", buffered: false });
+    const el = document.querySelector('[data-testid="stat-step"]')!;
+    const record = () => probe.steps.push(Number(el.textContent!.replace(/\s/g, "")));
+    new MutationObserver(record).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+}
+
+test.describe("Етап 3, крок 5: попередження Re_cell і зміна швидкості на льоту", () => {
+  test.beforeEach(async ({ page }) => {
+    await requireWebGpu(page);
+    page.on("pageerror", (e) => console.error("pageerror:", e.message));
+  });
+
+  test("Re_cell росте з U і спадає з подрібненням сітки (попередження до запуску)", async ({ page }) => {
+    await openExample(page, "naca0012");
+    await expect(page.getByTestId("trt-warning")).toHaveCount(0);
+    await page.getByTestId("step-3").click();
+    await nudgeSlider(page, "velocity-slider", "End");
+    const warn = page.getByTestId("trt-warning");
+    await expect(warn).toBeVisible();
+    await expect(warn).toHaveAttribute("data-risk", "true");
+    const coarse = Number(await warn.getAttribute("data-re-cell"));
+    expect(coarse).toBeGreaterThan(7);
+    // подрібнення сітки зменшує Re_cell = Re / (комірок на L) за незмінного U
+    await page.getByTestId("step-4").click();
+    await page.getByTestId("preset-low").click();
+    await expect.poll(async () => Number(await warn.getAttribute("data-re-cell"))).toBeGreaterThan(coarse - 1e-9);
+    const low = Number(await warn.getAttribute("data-re-cell"));
+    await page.getByTestId("preset-high").click();
+    await expect.poll(async () => Number(await warn.getAttribute("data-re-cell"))).toBeLessThan(low);
+    // повернення U до малого значення знімає попередження
+    await page.getByTestId("step-3").click();
+    await nudgeSlider(page, "velocity-slider", "Home");
+    await expect(page.getByTestId("trt-warning")).toHaveCount(0);
+  });
+
+  test("зміна швидкості під час розрахунку: крок не скидається, кадри йдуть, головний потік не фризить", async ({ page }) => {
+    await openExample(page, "cylinder");
+    await startLowRes(page);
+    await expect.poll(() => num(page, "stat-step"), { timeout: 90_000 }).toBeGreaterThan(300);
+    await installProbe(page);
+    const stepBefore = await num(page, "stat-step");
+    const shotA = await page.getByTestId("viewport").screenshot();
+    // рух повзунка швидкості: серія кроків з паузами, як у живій взаємодії
+    await page.getByTestId("step-3").click();
+    const thumb = page.getByTestId("velocity-slider").getByRole("slider");
+    await thumb.focus();
+    for (let i = 0; i < 12; i++) {
+      await thumb.press(i < 8 ? "ArrowRight" : "ArrowLeft");
+      await page.waitForTimeout(80);
+    }
+    await page.waitForTimeout(1500);
+    const probe = await page.evaluate(() => {
+      const p = (window as unknown as { __probe: { maxGap: number; frames: number; long: number[]; steps: number[]; stop: boolean } }).__probe;
+      p.stop = true;
+      return { maxGap: p.maxGap, frames: p.frames, long: p.long, steps: p.steps };
+    });
+    const stepAfter = await num(page, "stat-step");
+    console.log("probe", JSON.stringify({ stepBefore, stepAfter, ...probe, steps: probe.steps.length }));
+    // крок не скинувся і лише зростає; лічильник оновлювався протягом руху (кадри/скаляри надходять)
+    expect(stepAfter).toBeGreaterThan(stepBefore);
+    expect(probe.steps.length).toBeGreaterThan(5);
+    for (let i = 1; i < probe.steps.length; i++) expect(probe.steps[i]!).toBeGreaterThanOrEqual(probe.steps[i - 1]!);
+    expect(Math.min(...probe.steps)).toBeGreaterThanOrEqual(stepBefore);
+    // немає зависань: інтервал між rAF-кадрами і long tasks < 200 мс
+    expect(probe.frames).toBeGreaterThan(30);
+    expect(probe.maxGap).toBeLessThan(200);
+    expect(probe.long.filter((d) => d > 200)).toEqual([]);
+    // зображення в'юпорта змінюється (потік еволюціонує, зріз оновлюється)
+    const shotB = await page.getByTestId("viewport").screenshot();
+    expect(Buffer.compare(shotA, shotB)).not.toBe(0);
+    await expect(page.getByTestId("run-status")).toHaveAttribute("data-status", "running");
+    await expect(page.getByTestId("run-error")).toHaveCount(0);
+    // максимальне U на грубій сітці (Re_cell >> 7): живе попередження TRT; ядро або тримається, або
+    // повідомляє про типізовану помилку (NaN/Diverged) — тихого зависання бути не може.
+    await nudgeSlider(page, "velocity-slider", "End");
+    const w = page.getByTestId("trt-warning");
+    await expect(w).toBeVisible();
+    expect(Number(await w.getAttribute("data-re-cell"))).toBeGreaterThan(7);
+    await expect.poll(async () => (await page.getByTestId("run-status").getAttribute("data-status")) ?? "", { timeout: 60_000 }).toMatch(/running|error/);
+    if ((await page.getByTestId("run-status").getAttribute("data-status")) === "error") {
+      await expect(page.getByTestId("run-error")).toBeVisible();
+      console.log("високе Re_cell -> помилка ядра:", await page.getByTestId("run-error").innerText());
+    }
+  });
+});

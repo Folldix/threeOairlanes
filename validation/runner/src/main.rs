@@ -11,7 +11,8 @@
 mod shapes;
 
 use aerotunnel_geometry::{
-    GridSpec, PlaceSpec, TriMesh, analyze, place_in_grid, rotate_model_for_angles, stl, voxelize,
+    GridSpec, PlaceSpec, TriMesh, analyze, flow_direction, lift_direction, place_in_grid,
+    rotate_model_for_angles, side_direction, stl, voxelize,
 };
 use aerotunnel_solver_core::{
     Config3D, GpuContext, Simulation3D, SolverError, Stats3D, WallBoundary,
@@ -46,9 +47,19 @@ struct RunSpec {
     alpha_deg: f32,
     #[serde(default)]
     slant_deg: f32,
-    /// "free_slip" | "freestream" | "no_slip"
+    /// "free_slip" | "freestream" | "no_slip" | "periodic" — умова на бічних стінках (y і z).
     #[serde(default = "default_wall")]
     wall: String,
+    /// Перевизначення для стінок y (інакше `wall`).
+    #[serde(default)]
+    wall_y: Option<String>,
+    /// Перевизначення для стінок z (інакше `wall`).
+    #[serde(default)]
+    wall_z: Option<String>,
+    /// Як реалізується α: "rotate_model" (типово; повертає геометрію, потік уздовж +x) або
+    /// "inlet" (обертання вектора входу, маска незмінна; потрібен `wall_y = freestream`).
+    #[serde(default = "default_alpha_mode")]
+    alpha_mode: String,
     steps: u32,
     #[serde(default = "default_k")]
     readback: u32,
@@ -66,6 +77,9 @@ fn default_u() -> f32 {
 }
 fn default_wall() -> String {
     "free_slip".into()
+}
+fn default_alpha_mode() -> String {
+    "rotate_model".into()
 }
 fn default_k() -> u32 {
     250
@@ -120,7 +134,7 @@ fn build_mask(spec: &RunSpec) -> Result<(Vec<u8>, f32, f32, f32), BoxErr> {
     // Кут атаки профілю задається поворотом моделі навколо чверті хорди (потік лишається вздовж +x):
     // `Freestream`-стінки дають паразитний опір на торцях крила, що впирається в бічні стінки
     // (див. validation/README.md, «Знайдені проблеми»), тому для квазі-2D крила використовуємо free-slip.
-    if spec.geometry == "naca0012" && spec.alpha_deg != 0.0 {
+    if spec.geometry == "naca0012" && spec.alpha_deg != 0.0 && spec.alpha_mode == "rotate_model" {
         let pivot = [
             spec.center[0] - spec.length_cells / 4.0,
             spec.center[1],
@@ -149,13 +163,24 @@ fn run_one(ctx: &GpuContext, spec: &RunSpec) -> Result<Value, BoxErr> {
     cfg.char_length_cells = spec.length_cells;
     cfg.ref_area_cells = a_ref;
     cfg.force_readback_interval = spec.readback;
-    // α для NACA реалізується поворотом геометрії (див. build_mask); для інших кейсів не використовується.
-    cfg.wall_boundary = match spec.wall.as_str() {
-        "free_slip" => WallBoundary::FreeSlip,
-        "freestream" => WallBoundary::Freestream,
-        "no_slip" => WallBoundary::NoSlip,
-        w => return Err(format!("невідома умова на стінках: {w}").into()),
+    // α: або поворот геометрії (build_mask), або обертання вектора входу (alpha_mode = "inlet").
+    let wall = |w: &str| -> Result<WallBoundary, BoxErr> {
+        Ok(match w {
+            "free_slip" => WallBoundary::FreeSlip,
+            "freestream" => WallBoundary::Freestream,
+            "no_slip" => WallBoundary::NoSlip,
+            "periodic" => WallBoundary::Periodic,
+            w => return Err(format!("невідома умова на стінках: {w}").into()),
+        })
     };
+    cfg.wall_boundary = wall(&spec.wall)?;
+    cfg.wall_boundary_y = spec.wall_y.as_deref().map(wall).transpose()?;
+    cfg.wall_boundary_z = spec.wall_z.as_deref().map(wall).transpose()?;
+    match spec.alpha_mode.as_str() {
+        "rotate_model" => {}
+        "inlet" => cfg.angle_of_attack_deg = spec.alpha_deg,
+        m => return Err(format!("невідомий alpha_mode: {m}").into()),
+    }
     let tau = cfg.tau();
     let header = json!({
         "id": spec.id, "geometry": spec.geometry, "re": spec.re, "alpha_deg": spec.alpha_deg,
@@ -163,6 +188,9 @@ fn run_one(ctx: &GpuContext, spec: &RunSpec) -> Result<Value, BoxErr> {
         "grid": spec.grid, "length_cells": spec.length_cells, "u_lat": spec.u_lat,
         "nu_lat": cfg.nu_lattice, "tau": tau, "ref_area_cells": a_ref, "solid_cells": solid,
         "blockage": frontal / (ny as f32 * nz as f32), "wall": spec.wall, "steps": spec.steps,
+        "wall_y": spec.wall_y.clone().unwrap_or_else(|| spec.wall.clone()),
+        "wall_z": spec.wall_z.clone().unwrap_or_else(|| spec.wall.clone()),
+        "alpha_mode": spec.alpha_mode, "re_cell": cfg.cell_reynolds(),
     });
     let mut sim = pollster::block_on(Simulation3D::new(ctx.device.clone(), ctx.queue.clone(), cfg))?;
 
@@ -266,6 +294,36 @@ fn gen_stl(dir: &str) -> Result<(), BoxErr> {
     Ok(())
 }
 
+/// Опорні кути (α, β), градуси, для звірки конвенції з `server/worker/foam_config.py::flow_directions`.
+const DIRECTION_ANGLES: [(f32, f32); 12] = [
+    (0.0, 0.0),
+    (8.0, 0.0),
+    (-8.0, 0.0),
+    (10.0, 0.0),
+    (0.0, 10.0),
+    (0.0, -10.0),
+    (8.0, 5.0),
+    (-8.0, 5.0),
+    (8.0, -5.0),
+    (20.0, 10.0),
+    (-15.0, -25.0),
+    (45.0, 30.0),
+];
+
+/// `[{alpha, beta, d, l, s}]` для набору кутів (формули з `crates/geometry/src/transform.rs`).
+fn directions_json(angles: &[(f32, f32)]) -> Value {
+    let items: Vec<Value> = angles
+        .iter()
+        .map(|&(a, b)| {
+            let d = flow_direction(a, b);
+            let l = lift_direction(d);
+            let s = side_direction(d, l);
+            json!({"alpha": a, "beta": b, "d": d, "l": l, "s": s})
+        })
+        .collect();
+    json!({"source": "crates/geometry/src/transform.rs", "angles": items})
+}
+
 fn arg_val(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
 }
@@ -275,6 +333,23 @@ fn real_main() -> Result<i32, BoxErr> {
     match args.first().map(String::as_str) {
         Some("gen-stl") => {
             gen_stl(args.get(1).map_or("validation/geometry", String::as_str))?;
+            Ok(0)
+        }
+        Some("directions") => {
+            // directions [a,b ...] [--out f]; без кутів — опорний набір.
+            let mut angles: Vec<(f32, f32)> = Vec::new();
+            for a in args.iter().skip(1).take_while(|a| !a.starts_with("--")) {
+                let (x, y) = a.split_once(',').ok_or("кути у форматі alpha,beta")?;
+                angles.push((x.parse()?, y.parse()?));
+            }
+            if angles.is_empty() {
+                angles = DIRECTION_ANGLES.to_vec();
+            }
+            let text = serde_json::to_string_pretty(&directions_json(&angles))?;
+            match arg_val(&args, "--out") {
+                Some(out) => std::fs::write(out, text + "\n")?,
+                None => println!("{text}"),
+            }
             Ok(0)
         }
         Some("run") => {
@@ -314,7 +389,7 @@ fn real_main() -> Result<i32, BoxErr> {
             Ok(0)
         }
         _ => {
-            eprintln!("usage: validation-runner run <case.json> [--out f] [--only ids] | gen-stl <dir>");
+            eprintln!("usage: validation-runner run <case.json> [--out f] [--only ids] | gen-stl <dir> | directions [a,b ...] [--out f]");
             Ok(1)
         }
     }
@@ -328,5 +403,97 @@ fn main() {
             eprintln!("помилка: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Value {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/flow_directions.json");
+        serde_json::from_slice(&std::fs::read(path).expect("fixture")).expect("json")
+    }
+
+    /// Еталонні вектори (`validation/tests/fixtures/flow_directions.json`) збігаються з Rust-формулами.
+    /// Той самий файл перевіряє pytest проти `foam_config.flow_directions` (OpenFOAM).
+    #[test]
+    fn fixture_matches_rust_transform() {
+        let fresh = directions_json(&DIRECTION_ANGLES);
+        let (a, b) = (fixture(), fresh);
+        let (a, b) = (a["angles"].as_array().expect("arr"), b["angles"].as_array().expect("arr"));
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            for k in ["d", "l", "s"] {
+                for i in 0..3 {
+                    let (u, v) = (x[k][i].as_f64().expect("f"), y[k][i].as_f64().expect("f"));
+                    assert!((u - v).abs() < 1e-6, "{k}[{i}] {u} != {v} для {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lift_is_positive_y_for_positive_alpha() {
+        for a in [2.0_f32, 8.0, 20.0] {
+            let d = flow_direction(a, 0.0);
+            assert!(d[1] > 0.0);
+            assert!(lift_direction(d)[1] > 0.0);
+        }
+    }
+
+    /// Малий квазі-2D NACA 0012 (c = 24, Re = 100) для перевірки знаку Cl.
+    fn naca(id: &str, alpha: f32, mode: &str) -> RunSpec {
+        serde_json::from_value(json!({
+            "id": id, "geometry": "naca0012", "re": 100.0, "length_cells": 24.0,
+            "grid": [288, 144, 8], "center": [96.0, 72.0, 4.0], "alpha_deg": alpha,
+            "wall": "freestream", "wall_y": "freestream", "wall_z": "periodic",
+            "alpha_mode": mode, "steps": 9000, "readback": 250
+        }))
+        .expect("spec")
+    }
+
+    /// GPU: знак Cl збігається з конвенцією (α > 0 -> Cl > 0, α < 0 -> Cl < 0; той самий знак,
+    /// що й у OpenFOAM `liftDir`) при обох способах задання α: обертання входу (y = freestream,
+    /// z = periodic) і поворот моделі. Без GPU тест пропускається.
+    #[test]
+    fn lift_sign_follows_alpha_for_both_alpha_modes() {
+        let Ok(ctx) = pollster::block_on(GpuContext::new()) else {
+            eprintln!("GPU недоступний — тест пропущено");
+            return;
+        };
+        let cl = |id: &str, a: f32, mode: &str| -> f64 {
+            let v = run_one(&ctx, &naca(id, a, mode)).expect("run");
+            assert_eq!(v["status"], "ok", "{id}: {v}");
+            v["cl"].as_f64().expect("cl")
+        };
+        for mode in ["inlet", "rotate_model"] {
+            let (p, m, z) = (cl("p8", 8.0, mode), cl("m8", -8.0, mode), cl("z0", 0.0, mode));
+            eprintln!("{mode}: Cl(+8)={p:.4} Cl(-8)={m:.4} Cl(0)={z:.4}");
+            assert!(p > 0.1, "{mode}: Cl(+8°) = {p}");
+            assert!(m < -0.1, "{mode}: Cl(-8°) = {m}");
+            assert!(z.abs() < 0.02, "{mode}: Cl(0°) = {z}");
+            assert!((p + m).abs() < 0.05 * p.abs().max(m.abs()) + 0.01, "{mode}: антисиметрія {p} vs {m}");
+        }
+    }
+
+    /// GPU: обидва способи задання α дають узгоджені Cl при α = +8°. На грубій сітці (c = 24) поворот
+    /// моделі занижує Cl через східчасту вокселізацію (на c = 40 → 64 різниця спадає, див. README), тому
+    /// допуск за Cl широкий (0.12), а Cd має збігатися (0.05).
+    #[test]
+    fn alpha_by_inlet_rotation_matches_model_rotation() {
+        let Ok(ctx) = pollster::block_on(GpuContext::new()) else {
+            return;
+        };
+        let get = |mode: &str| {
+            let v = run_one(&ctx, &naca("x", 8.0, mode)).expect("run");
+            (v["cl"].as_f64().expect("cl"), v["cd"].as_f64().expect("cd"))
+        };
+        let (a, b) = (get("inlet"), get("rotate_model"));
+        eprintln!("inlet (Cl, Cd) = {a:?}, rotate_model = {b:?}");
+        assert!(a.0 > 0.1 && b.0 > 0.1, "обидва Cl > 0");
+        assert!((a.0 - b.0).abs() < 0.12, "Cl: {} vs {}", a.0, b.0);
+        assert!((a.1 - b.1).abs() < 0.05, "Cd: {} vs {}", a.1, b.1);
     }
 }

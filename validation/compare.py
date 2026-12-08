@@ -96,9 +96,21 @@ def evaluate_checks(case, runs):
     out = []
     for chk in case.get("checks", []):
         kind = chk["check"]
+        label = chk.get("label", kind)
+        if kind == "pairs_close":
+            # попарна близькість метрики для двох способів задання однієї задачі (напр. α: вектор входу ↔ поворот моделі)
+            pairs, m = chk["pairs"], chk.get("metric", "cd")
+            miss = [i for a, b in pairs for i in (a, b) if runs.get(i) is None or runs[i].get("status") != "ok"]
+            if miss:
+                out.append({"label": label, "gate": chk.get("gate", True), "passed": None, "detail": "пропущено: немає/не збігся " + ", ".join(miss)})
+                continue
+            diffs = [(a, abs(runs[a][m] - runs[b][m])) for a, b in pairs]
+            worst = max(diffs, key=lambda t: t[1])
+            out.append({"label": label, "gate": chk.get("gate", True), "passed": worst[1] < chk["tol_abs"],
+                        "detail": f"max|Δ{m}| = {worst[1]:.4f} ({worst[0]}; ліміт {chk['tol_abs']})"})
+            continue
         ids = chk.get("runs") or [chk["run"]]
         sel = [runs.get(i) for i in ids]
-        label = chk.get("label", kind)
         if any(r is None for r in sel):
             out.append({"label": label, "gate": chk.get("gate", True), "passed": None, "detail": "немає результату LBM для: " + ", ".join(i for i, r in zip(ids, sel) if r is None)})
             continue
@@ -131,6 +143,37 @@ def evaluate_checks(case, runs):
     return out
 
 
+def render_before_after(case, runs, base_runs):
+    """Таблиця «до/після» (baseline = результати до виправлення freestream) для прогонів з однаковим id."""
+    refs = {}
+    for r in case.get("references", []):
+        refs[(r["run"], r["metric"])] = r
+    rows = []
+    for r in case["runs"]:
+        a, b = base_runs.get(r["id"]), runs.get(r["id"])
+        if a is None or b is None:
+            continue
+        def cell(x, k):
+            return fmt(x.get(k)) if x.get("status") == "ok" else f"**{(x.get('error') or {}).get('kind', 'failed')}**"
+        def err(x, k):
+            ref = refs.get((r["id"], k))
+            if not ref or x.get("status") != "ok":
+                return "—"
+            return f"{x[k] - ref['value']:+.3f}" if "tol_abs" in ref else pct(rel_dev(x[k], ref["value"]))
+        has_ref = any((r["id"], k) in refs for k in ("cd", "cl"))
+        rows.append(f"| {r['id']} | {a.get('wall_y', a.get('wall', '—'))}/{a.get('wall_z', a.get('wall', '—'))} → {b.get('wall_y', b.get('wall', '—'))}/{b.get('wall_z', b.get('wall', '—'))} "
+                    f"| {cell(a, 'cd')} | {cell(b, 'cd')} | {cell(a, 'cl')} | {cell(b, 'cl')} "
+                    f"| {(err(a, 'cd') if (r['id'], 'cd') in refs else err(a, 'cl')) if has_ref else '—'} "
+                    f"| {(err(b, 'cd') if (r['id'], 'cd') in refs else err(b, 'cl')) if has_ref else '—'} |")
+    if not rows:
+        return []
+    return ["### До / після виправлення freestream", "",
+            "До = `results/baseline/<case>.json` (старий freestream з Діріхле u = U∞ на y/z, у кейсах нижче — free-slip); після = поточний прогін. "
+            "Похибка — відносно еталона (Cd для сфери/Ahmed, абсолютна ΔCl для NACA).", "",
+            "| Прогін | Стінки y/z (до → після) | Cd до | Cd після | Cl до | Cl після | Похибка до | Похибка після |",
+            "|---|---|---|---|---|---|---|---|", *rows, ""]
+
+
 def evaluate_openfoam(case, runs, of_dir: Path):
     rows = []
     for rid in [r["id"] for r in case["runs"]]:
@@ -141,7 +184,7 @@ def evaluate_openfoam(case, runs, of_dir: Path):
 
 
 # ------------------------------------------------------------------------ report
-def render_case(case, results_doc, of_dir: Path):
+def render_case(case, results_doc, of_dir: Path, base_doc=None):
     runs = {r["id"]: r for r in (results_doc or {}).get("runs", [])}
     cid = case["case"]
     md = [f"## {case['title']}", ""]
@@ -178,6 +221,9 @@ def render_case(case, results_doc, of_dir: Path):
         notes = [f"- `{r['run']}` {r['metric']}: {r['note']}" for r in refs if r.get("note")]
         md += notes + ([""] if notes else [])
 
+    if base_doc:
+        md += render_before_after(case, runs, {r["id"]: r for r in base_doc.get("runs", [])})
+
     checks = evaluate_checks(case, runs)
     if checks:
         md += ["### Критерії прийняття (фізична узгодженість)", "", "| Критерій | Gate | Результат | Деталі |", "|---|---|---|---|"]
@@ -189,7 +235,7 @@ def render_case(case, results_doc, of_dir: Path):
     ofrows = evaluate_openfoam(case, runs, of_dir)
     md += ["### LBM проти OpenFOAM (`simpleFoam`)", ""]
     if all(r["of"] is None for r in ofrows):
-        md += [f"> **OpenFOAM не запускалось** (немає `results/openfoam/<run>/force_history.csv`; Docker/образи недоступні у цьому середовищі). Порівняння не виконано, відхилення — не оцінювались.", ""]
+        md += [f"> **OpenFOAM не запускалось** (немає `results/openfoam/<run>/force_history.csv`; запустіть воркер/`server/scripts`). Порівняння не виконано, відхилення — не оцінювались.", ""]
     else:
         md += ["| Прогін | Величина | LBM | OpenFOAM | Відхилення LBM від OF |", "|---|---|---|---|---|"]
         for r in ofrows:
@@ -224,7 +270,8 @@ def main(argv=None) -> int:
         case = load_json(args.cases_dir / f"{name}.json")
         rpath = args.results_dir / f"{name}.json"
         results = load_json(rpath) if rpath.is_file() else None
-        text, nfail = render_case(case, results, args.results_dir / "openfoam")
+        bpath = args.results_dir / "baseline" / f"{name}.json"
+        text, nfail = render_case(case, results, args.results_dir / "openfoam", load_json(bpath) if bpath.is_file() else None)
         parts.append(text)
         failures += nfail
     head = [

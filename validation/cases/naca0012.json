@@ -1,7 +1,7 @@
 {
  "case": "naca0012",
  "title": "NACA 0012: поляра Cl(α), α = 0…10°",
- "description": "Квазі-2D крило (повний розмах між бічними стінками домену, 8 комірок по z), хорда c = 40 комірок, домен 12c × 6c, вільне ковзання на стінках; α задається поворотом моделі навколо 0.25c (потік уздовж +x). Cd, Cl нормовано на планформу c·b. Re = U·c/ν = 100 (τ = 0.56) та 300 (τ = 0.52). Re ≥ 1000 недосяжне: τ → 0.506 розходиться.",
+ "description": "Квазі-2D крило (повний розмах, 8 комірок по z), хорда c = 40 комірок, домен 12c × 6c. Стінки: y = freestream (відкрита межа), z = periodic (відкрита z при вузькому nz нестабільна; free-slip по z дає той самий результат). α задається двома способами: (1) `naca0012_*` — обертанням вектора входу (геометрія не змінюється), (2) `naca0012rot_*` — поворотом моделі навколо 0.25c (потік уздовж +x). До виправлення freestream (baseline) α реалізувався лише поворотом моделі при free-slip на y/z. Cd, Cl нормовано на планформу c·b. Re = U·c/ν = 100 (τ = 0.56) та 300 (τ = 0.52). Додатково c = 64 (α = 4°, 8°) для оцінки збіжності по сітці.",
  "sources": {
   "AvD1959": "Abbott I.H., von Doenhoff A.E. Theory of Wing Sections (1959): NACA 0012, Re = 6·10⁶ (гладка поверхня), лінійна ділянка Cl(α) ≈ 0.1075·α°, зрив ≈ 14–16°",
   "TAT": "Теорія тонкого профілю: dCl/dα = 2π/рад = 0.1097 1/° — теоретична ВЕРХНЯ межа нахилу (в'язкий низький Re дає менше)"
@@ -23,7 +23,10 @@
     4
    ],
    "alpha_deg": 0,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 24000
   },
   {
@@ -42,7 +45,10 @@
     4
    ],
    "alpha_deg": 2,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 24000
   },
   {
@@ -61,7 +67,10 @@
     4
    ],
    "alpha_deg": 4,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 24000
   },
   {
@@ -80,7 +89,10 @@
     4
    ],
    "alpha_deg": 6,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 24000
   },
   {
@@ -99,7 +111,10 @@
     4
    ],
    "alpha_deg": 8,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 24000
   },
   {
@@ -118,7 +133,10 @@
     4
    ],
    "alpha_deg": 10,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 24000
   },
   {
@@ -137,7 +155,10 @@
     4
    ],
    "alpha_deg": 0,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 30000
   },
   {
@@ -156,7 +177,10 @@
     4
    ],
    "alpha_deg": 2,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 30000
   },
   {
@@ -175,7 +199,10 @@
     4
    ],
    "alpha_deg": 4,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 30000
   },
   {
@@ -194,7 +221,10 @@
     4
    ],
    "alpha_deg": 6,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 30000
   },
   {
@@ -213,7 +243,10 @@
     4
    ],
    "alpha_deg": 8,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 30000
   },
   {
@@ -232,8 +265,363 @@
     4
    ],
    "alpha_deg": 10,
-   "wall": "free_slip",
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
    "steps": 30000
+  },
+  {
+   "id": "naca0012rot_re100_a0",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 0,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 24000
+  },
+  {
+   "id": "naca0012rot_re100_a2",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 2,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 24000
+  },
+  {
+   "id": "naca0012rot_re100_a4",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 4,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 24000
+  },
+  {
+   "id": "naca0012rot_re100_a6",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 6,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 24000
+  },
+  {
+   "id": "naca0012rot_re100_a8",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 8,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 24000
+  },
+  {
+   "id": "naca0012rot_re100_a10",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 10,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 24000
+  },
+  {
+   "id": "naca0012rot_re300_a0",
+   "geometry": "naca0012",
+   "re": 300,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 0,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 30000
+  },
+  {
+   "id": "naca0012rot_re300_a2",
+   "geometry": "naca0012",
+   "re": 300,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 2,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 30000
+  },
+  {
+   "id": "naca0012rot_re300_a4",
+   "geometry": "naca0012",
+   "re": 300,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 4,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 30000
+  },
+  {
+   "id": "naca0012rot_re300_a6",
+   "geometry": "naca0012",
+   "re": 300,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 6,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 30000
+  },
+  {
+   "id": "naca0012rot_re300_a8",
+   "geometry": "naca0012",
+   "re": 300,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 8,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 30000
+  },
+  {
+   "id": "naca0012rot_re300_a10",
+   "geometry": "naca0012",
+   "re": 300,
+   "length_cells": 40,
+   "grid": [
+    480,
+    240,
+    8
+   ],
+   "center": [
+    160,
+    120,
+    4
+   ],
+   "alpha_deg": 10,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 30000
+  },
+  {
+   "id": "naca0012c64_re100_a4",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 64,
+   "grid": [
+    768,
+    384,
+    8
+   ],
+   "center": [
+    256,
+    192,
+    4
+   ],
+   "alpha_deg": 4,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
+   "steps": 38400
+  },
+  {
+   "id": "naca0012c64_re100_a8",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 64,
+   "grid": [
+    768,
+    384,
+    8
+   ],
+   "center": [
+    256,
+    192,
+    4
+   ],
+   "alpha_deg": 8,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "inlet",
+   "steps": 38400
+  },
+  {
+   "id": "naca0012c64rot_re100_a4",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 64,
+   "grid": [
+    768,
+    384,
+    8
+   ],
+   "center": [
+    256,
+    192,
+    4
+   ],
+   "alpha_deg": 4,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 38400
+  },
+  {
+   "id": "naca0012c64rot_re100_a8",
+   "geometry": "naca0012",
+   "re": 100,
+   "length_cells": 64,
+   "grid": [
+    768,
+    384,
+    8
+   ],
+   "center": [
+    256,
+    192,
+    4
+   ],
+   "alpha_deg": 8,
+   "wall": "freestream",
+   "wall_y": "freestream",
+   "wall_z": "periodic",
+   "alpha_mode": "rotate_model",
+   "steps": 38400
   }
  ],
  "references": [
@@ -346,14 +734,14 @@
     "naca0012_re100_a8",
     "naca0012_re100_a10"
    ],
-   "label": "Re=100: стабільність усіх α"
+   "label": "[вектор входу] Re=100: стабільність усіх α"
   },
   {
    "check": "abs_lt",
    "run": "naca0012_re100_a0",
    "metric": "cl",
    "limit": 0.02,
-   "label": "Re=100: Cl(α=0) ≈ 0 (симетричний профіль)"
+   "label": "[вектор входу] Re=100: Cl(α=0) ≈ 0 (симетричний профіль)"
   },
   {
    "check": "abs_lt",
@@ -367,7 +755,7 @@
    ],
    "metric": "cs",
    "limit": 0.02,
-   "label": "Re=100: |Cs| < 0.02 (немає бічної сили)"
+   "label": "[вектор входу] Re=100: |Cs| < 0.02 (немає бічної сили)"
   },
   {
    "check": "positive",
@@ -380,7 +768,7 @@
     "naca0012_re100_a10"
    ],
    "metric": "cd",
-   "label": "Re=100: Cd > 0"
+   "label": "[вектор входу] Re=100: Cd > 0"
   },
   {
    "check": "monotonic_increasing",
@@ -394,7 +782,7 @@
    ],
    "metric": "cl",
    "tol": 0.005,
-   "label": "Re=100: Cl зростає з α (0…10°, без зриву)"
+   "label": "[вектор входу] Re=100: Cl зростає з α (0…10°, без зриву)"
   },
   {
    "check": "slope_range",
@@ -409,7 +797,7 @@
    "metric": "cl",
    "min": 0.02,
    "max": 0.115,
-   "label": "Re=100: dCl/dα ∈ [0.02; 0.115] 1/° (верхня межа — теорія тонкого профілю 2π/рад = 0.1097)"
+   "label": "[вектор входу] Re=100: dCl/dα ∈ [0.02; 0.115] 1/° (верхня межа — теорія тонкого профілю 2π/рад = 0.1097)"
   },
   {
    "check": "status_ok",
@@ -421,14 +809,14 @@
     "naca0012_re300_a8",
     "naca0012_re300_a10"
    ],
-   "label": "Re=300: стабільність усіх α"
+   "label": "[вектор входу] Re=300: стабільність усіх α"
   },
   {
    "check": "abs_lt",
    "run": "naca0012_re300_a0",
    "metric": "cl",
    "limit": 0.02,
-   "label": "Re=300: Cl(α=0) ≈ 0 (симетричний профіль)"
+   "label": "[вектор входу] Re=300: Cl(α=0) ≈ 0 (симетричний профіль)"
   },
   {
    "check": "abs_lt",
@@ -442,7 +830,7 @@
    ],
    "metric": "cs",
    "limit": 0.02,
-   "label": "Re=300: |Cs| < 0.02 (немає бічної сили)"
+   "label": "[вектор входу] Re=300: |Cs| < 0.02 (немає бічної сили)"
   },
   {
    "check": "positive",
@@ -455,7 +843,7 @@
     "naca0012_re300_a10"
    ],
    "metric": "cd",
-   "label": "Re=300: Cd > 0"
+   "label": "[вектор входу] Re=300: Cd > 0"
   },
   {
    "check": "monotonic_increasing",
@@ -469,7 +857,7 @@
    ],
    "metric": "cl",
    "tol": 0.005,
-   "label": "Re=300: Cl зростає з α (0…10°, без зриву)"
+   "label": "[вектор входу] Re=300: Cl зростає з α (0…10°, без зриву)"
   },
   {
    "check": "slope_range",
@@ -484,7 +872,335 @@
    "metric": "cl",
    "min": 0.02,
    "max": 0.115,
-   "label": "Re=300: dCl/dα ∈ [0.02; 0.115] 1/° (верхня межа — теорія тонкого профілю 2π/рад = 0.1097)"
+   "label": "[вектор входу] Re=300: dCl/dα ∈ [0.02; 0.115] 1/° (верхня межа — теорія тонкого профілю 2π/рад = 0.1097)"
+  },
+  {
+   "check": "status_ok",
+   "runs": [
+    "naca0012rot_re100_a0",
+    "naca0012rot_re100_a2",
+    "naca0012rot_re100_a4",
+    "naca0012rot_re100_a6",
+    "naca0012rot_re100_a8",
+    "naca0012rot_re100_a10"
+   ],
+   "label": "[поворот моделі] Re=100: стабільність усіх α"
+  },
+  {
+   "check": "abs_lt",
+   "run": "naca0012rot_re100_a0",
+   "metric": "cl",
+   "limit": 0.02,
+   "label": "[поворот моделі] Re=100: Cl(α=0) ≈ 0 (симетричний профіль)"
+  },
+  {
+   "check": "abs_lt",
+   "runs": [
+    "naca0012rot_re100_a0",
+    "naca0012rot_re100_a2",
+    "naca0012rot_re100_a4",
+    "naca0012rot_re100_a6",
+    "naca0012rot_re100_a8",
+    "naca0012rot_re100_a10"
+   ],
+   "metric": "cs",
+   "limit": 0.02,
+   "label": "[поворот моделі] Re=100: |Cs| < 0.02 (немає бічної сили)"
+  },
+  {
+   "check": "positive",
+   "runs": [
+    "naca0012rot_re100_a0",
+    "naca0012rot_re100_a2",
+    "naca0012rot_re100_a4",
+    "naca0012rot_re100_a6",
+    "naca0012rot_re100_a8",
+    "naca0012rot_re100_a10"
+   ],
+   "metric": "cd",
+   "label": "[поворот моделі] Re=100: Cd > 0"
+  },
+  {
+   "check": "monotonic_increasing",
+   "runs": [
+    "naca0012rot_re100_a0",
+    "naca0012rot_re100_a2",
+    "naca0012rot_re100_a4",
+    "naca0012rot_re100_a6",
+    "naca0012rot_re100_a8",
+    "naca0012rot_re100_a10"
+   ],
+   "metric": "cl",
+   "tol": 0.005,
+   "label": "[поворот моделі] Re=100: Cl зростає з α (0…10°, без зриву)"
+  },
+  {
+   "check": "slope_range",
+   "runs": [
+    "naca0012rot_re100_a0",
+    "naca0012rot_re100_a2",
+    "naca0012rot_re100_a4",
+    "naca0012rot_re100_a6",
+    "naca0012rot_re100_a8",
+    "naca0012rot_re100_a10"
+   ],
+   "metric": "cl",
+   "min": 0.02,
+   "max": 0.115,
+   "label": "[поворот моделі] Re=100: dCl/dα ∈ [0.02; 0.115] 1/° (верхня межа — теорія тонкого профілю 2π/рад = 0.1097)"
+  },
+  {
+   "check": "status_ok",
+   "runs": [
+    "naca0012rot_re300_a0",
+    "naca0012rot_re300_a2",
+    "naca0012rot_re300_a4",
+    "naca0012rot_re300_a6",
+    "naca0012rot_re300_a8",
+    "naca0012rot_re300_a10"
+   ],
+   "label": "[поворот моделі] Re=300: стабільність усіх α"
+  },
+  {
+   "check": "abs_lt",
+   "run": "naca0012rot_re300_a0",
+   "metric": "cl",
+   "limit": 0.02,
+   "label": "[поворот моделі] Re=300: Cl(α=0) ≈ 0 (симетричний профіль)"
+  },
+  {
+   "check": "abs_lt",
+   "runs": [
+    "naca0012rot_re300_a0",
+    "naca0012rot_re300_a2",
+    "naca0012rot_re300_a4",
+    "naca0012rot_re300_a6",
+    "naca0012rot_re300_a8",
+    "naca0012rot_re300_a10"
+   ],
+   "metric": "cs",
+   "limit": 0.02,
+   "label": "[поворот моделі] Re=300: |Cs| < 0.02 (немає бічної сили)"
+  },
+  {
+   "check": "positive",
+   "runs": [
+    "naca0012rot_re300_a0",
+    "naca0012rot_re300_a2",
+    "naca0012rot_re300_a4",
+    "naca0012rot_re300_a6",
+    "naca0012rot_re300_a8",
+    "naca0012rot_re300_a10"
+   ],
+   "metric": "cd",
+   "label": "[поворот моделі] Re=300: Cd > 0"
+  },
+  {
+   "check": "monotonic_increasing",
+   "runs": [
+    "naca0012rot_re300_a0",
+    "naca0012rot_re300_a2",
+    "naca0012rot_re300_a4",
+    "naca0012rot_re300_a6",
+    "naca0012rot_re300_a8",
+    "naca0012rot_re300_a10"
+   ],
+   "metric": "cl",
+   "tol": 0.005,
+   "label": "[поворот моделі] Re=300: Cl зростає з α (0…10°, без зриву)"
+  },
+  {
+   "check": "slope_range",
+   "runs": [
+    "naca0012rot_re300_a0",
+    "naca0012rot_re300_a2",
+    "naca0012rot_re300_a4",
+    "naca0012rot_re300_a6",
+    "naca0012rot_re300_a8",
+    "naca0012rot_re300_a10"
+   ],
+   "metric": "cl",
+   "min": 0.02,
+   "max": 0.115,
+   "label": "[поворот моделі] Re=300: dCl/dα ∈ [0.02; 0.115] 1/° (верхня межа — теорія тонкого профілю 2π/рад = 0.1097)"
+  },
+  {
+   "check": "pairs_close",
+   "pairs": [
+    [
+     "naca0012_re100_a0",
+     "naca0012rot_re100_a0"
+    ],
+    [
+     "naca0012_re100_a2",
+     "naca0012rot_re100_a2"
+    ],
+    [
+     "naca0012_re100_a4",
+     "naca0012rot_re100_a4"
+    ],
+    [
+     "naca0012_re100_a6",
+     "naca0012rot_re100_a6"
+    ],
+    [
+     "naca0012_re100_a8",
+     "naca0012rot_re100_a8"
+    ],
+    [
+     "naca0012_re100_a10",
+     "naca0012rot_re100_a10"
+    ]
+   ],
+   "metric": "cl",
+   "tol_abs": 0.1,
+   "label": "Re=100: Cl(вектор входу) ≈ Cl(поворот моделі), |Δ| < 0.10 (поворот на c = 40 занижує Cl, див. збіжність c = 64)"
+  },
+  {
+   "check": "pairs_close",
+   "pairs": [
+    [
+     "naca0012_re100_a0",
+     "naca0012rot_re100_a0"
+    ],
+    [
+     "naca0012_re100_a2",
+     "naca0012rot_re100_a2"
+    ],
+    [
+     "naca0012_re100_a4",
+     "naca0012rot_re100_a4"
+    ],
+    [
+     "naca0012_re100_a6",
+     "naca0012rot_re100_a6"
+    ],
+    [
+     "naca0012_re100_a8",
+     "naca0012rot_re100_a8"
+    ],
+    [
+     "naca0012_re100_a10",
+     "naca0012rot_re100_a10"
+    ]
+   ],
+   "metric": "cd",
+   "tol_abs": 0.03,
+   "label": "Re=100: Cd(вектор входу) ≈ Cd(поворот моделі), |Δ| < 0.03"
+  },
+  {
+   "check": "pairs_close",
+   "pairs": [
+    [
+     "naca0012_re300_a0",
+     "naca0012rot_re300_a0"
+    ],
+    [
+     "naca0012_re300_a2",
+     "naca0012rot_re300_a2"
+    ],
+    [
+     "naca0012_re300_a4",
+     "naca0012rot_re300_a4"
+    ],
+    [
+     "naca0012_re300_a6",
+     "naca0012rot_re300_a6"
+    ],
+    [
+     "naca0012_re300_a8",
+     "naca0012rot_re300_a8"
+    ],
+    [
+     "naca0012_re300_a10",
+     "naca0012rot_re300_a10"
+    ]
+   ],
+   "metric": "cl",
+   "tol_abs": 0.1,
+   "label": "Re=300: Cl(вектор входу) ≈ Cl(поворот моделі), |Δ| < 0.10 (поворот на c = 40 занижує Cl, див. збіжність c = 64)"
+  },
+  {
+   "check": "pairs_close",
+   "pairs": [
+    [
+     "naca0012_re300_a0",
+     "naca0012rot_re300_a0"
+    ],
+    [
+     "naca0012_re300_a2",
+     "naca0012rot_re300_a2"
+    ],
+    [
+     "naca0012_re300_a4",
+     "naca0012rot_re300_a4"
+    ],
+    [
+     "naca0012_re300_a6",
+     "naca0012rot_re300_a6"
+    ],
+    [
+     "naca0012_re300_a8",
+     "naca0012rot_re300_a8"
+    ],
+    [
+     "naca0012_re300_a10",
+     "naca0012rot_re300_a10"
+    ]
+   ],
+   "metric": "cd",
+   "tol_abs": 0.03,
+   "label": "Re=300: Cd(вектор входу) ≈ Cd(поворот моделі), |Δ| < 0.03"
+  },
+  {
+   "check": "pairs_close",
+   "pairs": [
+    [
+     "naca0012c64_re100_a4",
+     "naca0012c64rot_re100_a4"
+    ],
+    [
+     "naca0012c64_re100_a8",
+     "naca0012c64rot_re100_a8"
+    ]
+   ],
+   "metric": "cl",
+   "tol_abs": 0.1,
+   "gate": false,
+   "label": "Збіжність по сітці (c = 64): Cl(вектор входу) ≈ Cl(поворот), |Δ| < 0.10 (інформативно; порівняйте з c = 40)"
+  },
+  {
+   "check": "pairs_close",
+   "pairs": [
+    [
+     "naca0012_re100_a4",
+     "naca0012c64_re100_a4"
+    ],
+    [
+     "naca0012_re100_a8",
+     "naca0012c64_re100_a8"
+    ]
+   ],
+   "metric": "cl",
+   "tol_abs": 0.01,
+   "label": "Збіжність по сітці: Cl(вектор входу) c = 40 ≈ c = 64, |Δ| < 0.01 (Re = 100, α = 4°, 8°)"
+  },
+  {
+   "check": "pairs_close",
+   "pairs": [
+    [
+     "naca0012rot_re100_a4",
+     "naca0012c64rot_re100_a4"
+    ],
+    [
+     "naca0012rot_re100_a8",
+     "naca0012c64rot_re100_a8"
+    ]
+   ],
+   "metric": "cl",
+   "tol_abs": 0.1,
+   "gate": false,
+   "label": "Збіжність по сітці: Cl(поворот моделі) c = 40 vs c = 64 (інформативно: різниця ≈ 0.06 — похибка східчастої вокселізації)"
   }
  ]
 }

@@ -87,6 +87,32 @@ class CompareTests(unittest.TestCase):
         self.assertAlmostEqual(compare.fit_slope([0, 1, 2], [0, 2, 4]), 2.0)
         self.assertTrue(math.isnan(compare.fit_slope([1], [1])))
 
+    def test_pairs_close_two_alpha_methods(self):
+        case = {"case": "p", "title": "P", "runs": [], "checks": [
+            {"check": "pairs_close", "pairs": [["i0", "r0"], ["i8", "r8"]], "metric": "cl", "tol_abs": 0.03, "label": "pair"}]}
+        ok = {"i0": run("i0", 0, 1, 0.0), "r0": run("r0", 0, 1, 0.01), "i8": run("i8", 8, 1, 0.36), "r8": run("r8", 8, 1, 0.35)}
+        self.assertTrue(compare.evaluate_checks(case, ok)[0]["passed"])
+        bad = {**ok, "r8": run("r8", 8, 1, 0.20)}
+        res = compare.evaluate_checks(case, bad)[0]
+        self.assertFalse(res["passed"])
+        self.assertIn("i8", res["detail"])
+        skipped = {**ok, "r8": run("r8", 8, 0, 0, status="failed")}
+        self.assertIsNone(compare.evaluate_checks(case, skipped)[0]["passed"])
+        self.assertIsNone(compare.evaluate_checks(case, {"i0": ok["i0"]})[0]["passed"])
+
+    def test_before_after_table(self):
+        base = {"a0": run("a0", 0, 1.20, 0.0), "a5": run("a5", 5, 1.0, 0.3)}
+        after = {"a0": run("a0", 0, 1.05, 0.0), "a5": run("a5", 5, 1.0, 0.45)}
+        after["a0"]["wall_y"] = "freestream"
+        md = chr(10).join(compare.render_before_after(CASE, after, base))
+        self.assertIn("До / після", md)
+        row = next(r for r in md.splitlines() if r.startswith("| a0 "))
+        self.assertIn("1.2000", row)
+        self.assertIn("1.0500", row)
+        self.assertIn("+20.0 %", row)  # похибка до
+        self.assertIn("+5.0 %", row)   # похибка після
+        self.assertEqual(compare.render_before_after(CASE, after, {}), [])
+
 
 if __name__ == "__main__":
     unittest.main()
