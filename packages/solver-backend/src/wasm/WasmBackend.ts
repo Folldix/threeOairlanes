@@ -1,19 +1,20 @@
-import { parseSolverError } from "../types";
+import { Emitter, parseSolverError } from "../types";
 import type {
-  BackendStatus, Scalars, SolverBackend, SolverError, SolverInfo, SolverInitOptions, Unsubscribe, VelocitySlice,
+  BackendCapabilities, BackendStatus, GeometryInfo, LoadGeometryOptions, ObstacleSpec, ParticleFrame, ParticleOptions,
+  Scalars, SliceFrame, SliceRequest, SolverBackend, SolverError, SolverInfo, SolverInitOptions, Unsubscribe,
 } from "../types";
 import type { FromWorker, ToWorker } from "./protocol";
 
-class Emitter<T> {
-  private subs = new Set<(v: T) => void>();
-  on(cb: (v: T) => void): Unsubscribe {
-    this.subs.add(cb);
-    return () => this.subs.delete(cb);
-  }
-  emit(v: T): void {
-    for (const cb of this.subs) cb(v);
-  }
+/** Мінімальні типи WebGPU (пакет @webgpu/types не підключаємо). */
+interface GpuAdapterLike {
+  limits: { maxStorageBufferBindingSize: number; maxBufferSize: number };
+  info?: { description?: string; vendor?: string; architecture?: string; device?: string };
 }
+interface NavigatorGpuLike {
+  requestAdapter(): Promise<GpuAdapterLike | null>;
+}
+
+const BYTES_PER_CELL_BINDING = 76; // 19 * 4
 
 /** Ядро в module Web Worker; головний потік лише пересилає повідомлення. */
 export class WasmBackend implements SolverBackend {
@@ -22,11 +23,40 @@ export class WasmBackend implements SolverBackend {
 
   private worker: Worker | null = null;
   private reqId = 0;
-  private pending = new Map<number, { resolve: (i: SolverInfo) => void; reject: (e: SolverError) => void }>();
+  private pending = new Map<number, { resolve: (v: never) => void; reject: (e: SolverError) => void }>();
   private scalars = new Emitter<Scalars>();
-  private slices = new Emitter<VelocitySlice>();
+  private slices = new Emitter<SliceFrame>();
+  private particleFrames = new Emitter<ParticleFrame>();
   private statuses = new Emitter<BackendStatus>();
   private errors = new Emitter<SolverError>();
+  private caps: Promise<BackendCapabilities> | null = null;
+
+  /** Ліміти адаптера з головного потоку (запит адаптера легкий і не блокує UI). */
+  capabilities(): Promise<BackendCapabilities> {
+    this.caps ??= (async (): Promise<BackendCapabilities> => {
+      const base: BackendCapabilities = {
+        kind: "wasm", available: false, maxCells: null, maxBufferBytes: null, adapterName: null,
+        geometryParsing: true, particles: true, sliceFormats: ["f32", "f16"],
+      };
+      const gpu = (typeof navigator !== "undefined" ? (navigator as unknown as { gpu?: NavigatorGpuLike }).gpu : undefined);
+      if (!gpu) return base;
+      try {
+        const a = await gpu.requestAdapter();
+        if (!a) return base;
+        const bytes = Math.min(a.limits.maxStorageBufferBindingSize, a.limits.maxBufferSize);
+        return {
+          ...base,
+          available: true,
+          maxCells: Math.floor(bytes / BYTES_PER_CELL_BINDING),
+          maxBufferBytes: bytes,
+          adapterName: a.info?.description || a.info?.device || a.info?.vendor || null,
+        };
+      } catch {
+        return base;
+      }
+    })();
+    return this.caps;
+  }
 
   private ensureWorker(): Worker {
     if (this.worker) return this.worker;
@@ -43,11 +73,12 @@ export class WasmBackend implements SolverBackend {
   }
 
   private post(msg: ToWorker, transfer: Transferable[] = []): void {
-    this.worker?.postMessage(msg, transfer);
+    if (this.status === "disposed") return;
+    this.ensureWorker().postMessage(msg, transfer); // воркер створюється ліниво, перші повідомлення не губляться
   }
 
   private setStatus(s: BackendStatus): void {
-    if (this.status === s) return;
+    if (this.status === s || this.status === "disposed") return;
     this.status = s;
     this.statuses.emit(s);
   }
@@ -57,47 +88,86 @@ export class WasmBackend implements SolverBackend {
     this.pending.clear();
   }
 
+  private settle<T>(reqId: number, v: T): void {
+    (this.pending.get(reqId) as { resolve: (v: T) => void } | undefined)?.resolve(v);
+    this.pending.delete(reqId);
+  }
+
   private handle(m: FromWorker): void {
     if (this.status === "disposed") return;
     switch (m.type) {
-      case "ready": {
-        this.pending.get(m.reqId)?.resolve(m.info);
-        this.pending.delete(m.reqId);
+      case "geometryLoaded":
+        this.settle<GeometryInfo>(m.reqId, m.info);
         break;
-      }
+      case "ready":
+        this.settle<SolverInfo>(m.reqId, m.info);
+        break;
       case "status":
         this.setStatus(m.status);
         break;
       case "scalars":
         this.scalars.emit(m.scalars);
         break;
-      case "slice":
-        this.slices.emit({ width: m.width, height: m.height, step: m.step, data: new Float32Array(m.data) });
-        this.post({ type: "sliceAck" });
+      case "slice": {
+        const data = m.format === "f16" ? new Uint16Array(m.data) : new Float32Array(m.data);
+        this.slices.emit({
+          axis: m.axis, index: m.index, field: m.field, width: m.width, height: m.height, step: m.step, format: m.format, data,
+        });
+        this.post({ type: "ack", what: "slice" });
+        break;
+      }
+      case "particles":
+        this.particleFrames.emit({ count: m.count, step: m.step, data: new Float32Array(m.data) });
+        this.post({ type: "ack", what: "particles" });
         break;
       case "error": {
         if (m.reqId !== undefined) {
           this.pending.get(m.reqId)?.reject(m.error);
           this.pending.delete(m.reqId);
         }
-        this.errors.emit(m.error);
+        if (m.reqId === undefined || m.fatal) this.errors.emit(m.error);
         break;
       }
     }
   }
 
-  init(opts: SolverInitOptions): Promise<SolverInfo> {
+  private request<T>(build: (reqId: number) => { msg: ToWorker; transfer: Transferable[] }): Promise<T> {
     const w = this.ensureWorker();
     const id = ++this.reqId;
-    return new Promise<SolverInfo>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      const mask = opts.obstacleMask ?? null;
-      w.postMessage(
-        { type: "init", reqId: id, config: opts.config, obstacleMask: mask } satisfies ToWorker,
-        mask ? [mask.buffer] : [],
-      );
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (v: never) => void, reject });
+      const { msg, transfer } = build(id);
+      w.postMessage(msg, transfer);
     }).catch((e: unknown) => {
-      throw (e as SolverError).kind ? (e as SolverError) : parseSolverError(e);
+      throw parseSolverError(e);
+    });
+  }
+
+  loadGeometry(data: ArrayBuffer, opts: LoadGeometryOptions = {}): Promise<GeometryInfo> {
+    return this.request<GeometryInfo>((reqId) => ({
+      msg: { type: "loadGeometry", reqId, bytes: data, opts },
+      transfer: [data],
+    }));
+  }
+
+  releaseGeometry(): void { this.post({ type: "releaseGeometry" }); }
+
+  init(opts: SolverInitOptions): Promise<SolverInfo> {
+    let obstacle: ObstacleSpec | null = opts.obstacle ?? null;
+    const transfer: Transferable[] = [];
+    if (obstacle?.kind === "mask") {
+      const m = obstacle.mask;
+      // Передаємо власний повний буфер: якщо view не покриває ArrayBuffer — копія (інакше відчужили б чужі дані).
+      const own = m.byteOffset === 0 && m.byteLength === m.buffer.byteLength && m.buffer instanceof ArrayBuffer ? m : m.slice();
+      obstacle = { kind: "mask", mask: own };
+      transfer.push(own.buffer as ArrayBuffer);
+    }
+    return this.request<SolverInfo>((reqId) => ({
+      msg: { type: "init", reqId, config: opts.config, obstacle },
+      transfer,
+    })).catch((e: SolverError) => {
+      this.setStatus("error");
+      throw e;
     });
   }
 
@@ -105,14 +175,18 @@ export class WasmBackend implements SolverBackend {
   pause(): void { this.post({ type: "pause" }); }
   reset(): void { this.post({ type: "reset" }); }
   setInletVelocity(uLat: number): void { this.post({ type: "setInlet", uLat }); }
+  setAngles(alphaDeg: number, betaDeg: number): void { this.post({ type: "setAngles", alphaDeg, betaDeg }); }
+  setSliceRequest(req: SliceRequest | null): void { this.post({ type: "setSlice", req }); }
+  setParticles(opts: ParticleOptions): void { this.post({ type: "setParticles", opts }); }
 
   onScalars(cb: (s: Scalars) => void): Unsubscribe { return this.scalars.on(cb); }
-  onSlice(cb: (s: VelocitySlice) => void): Unsubscribe { return this.slices.on(cb); }
+  onSlice(cb: (s: SliceFrame) => void): Unsubscribe { return this.slices.on(cb); }
+  onParticles(cb: (p: ParticleFrame) => void): Unsubscribe { return this.particleFrames.on(cb); }
   onStatus(cb: (s: BackendStatus) => void): Unsubscribe { return this.statuses.on(cb); }
   onError(cb: (e: SolverError) => void): Unsubscribe { return this.errors.on(cb); }
 
   dispose(): void {
-    this.post({ type: "dispose" });
+    this.worker?.postMessage({ type: "dispose" } satisfies ToWorker);
     this.rejectAll({ kind: "Worker", message: "Backend disposed" });
     // Дати воркеру час звільнити GPU-ресурси (self.close() у воркері); страховка — terminate.
     const w = this.worker;

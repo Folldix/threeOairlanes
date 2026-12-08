@@ -20,4 +20,13 @@ export type SolverBackendKind = S["SolverBackendKind"];
 export type CylinderPrimitive = S["CylinderPrimitive"];
 export type SpherePrimitive = S["SpherePrimitive"];
 export type GeometryRef = S["GeometryRef"];
-export type Geometry = CaseCreate["geometry"];
+export type CaseGeometry = CaseCreate["geometry"];
+export type Geometry = S["Geometry"];
+export type GeometryCreate = S["GeometryCreate"];
+export type GeometryUpload = S["GeometryUpload"];
+export type GeometryFormat = S["GeometryFormat"];
+export type StlValidation = S["StlValidation"];
+export type ArtifactLinks = S["ArtifactLinks"];
+export type SliceLinks = S["SliceLinks"];
+/** Тип WS-події береться зі згенерованої схеми (`GET /api/schemas/run-event`). */
+export type RunEvent = S["RunEvent"];

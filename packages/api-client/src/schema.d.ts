@@ -39,6 +39,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/geometries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Geometry */
+        post: operations["createGeometry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/geometries/{geometry_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete Geometry */
+        post: operations["completeGeometryUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/geometries/{geometry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Geometry */
+        get: operations["getGeometry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{project_id}/cases": {
         parameters: {
             query?: never;
@@ -102,7 +153,8 @@ export interface paths {
         get: operations["getRun"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Cancel Run */
+        delete: operations["cancelRun"];
         options?: never;
         head?: never;
         patch?: never;
@@ -125,23 +177,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/schemas/run-event": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sample of the WS /ws/runs/{id} message (exists so clients can generate the RunEvent type) */
+        get: operations["getRunEventSchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * ArtifactKeys
+         * @description MinIO object keys (30-day lifecycle expiry).
+         */
+        ArtifactKeys: {
+            /** Slices */
+            slices?: components["schemas"]["SliceKeys"][];
+            /** Surface Cp */
+            surface_cp?: string | null;
+            /** Force History */
+            force_history?: string | null;
+            /** Vtk Internal */
+            vtk_internal?: string | null;
+            /** Vtk Surface */
+            vtk_surface?: string | null;
+            /** Log */
+            log?: string | null;
+        };
+        /**
          * ArtifactLinks
-         * @description Signed MinIO URLs (30-day retention). Only links, never data arrays.
+         * @description Signed MinIO GET URLs, regenerated on every read. Only links, never data arrays.
          */
         ArtifactLinks: {
-            /** Slices Url */
-            slices_url?: string | null;
+            /** Slices */
+            slices?: components["schemas"]["SliceLinks"][];
             /** Surface Cp Url */
             surface_cp_url?: string | null;
             /** Force History Url */
             force_history_url?: string | null;
             /** Vtk Url */
             vtk_url?: string | null;
+            /** Vtk Surface Url */
+            vtk_surface_url?: string | null;
             /** Log Url */
             log_url?: string | null;
         };
@@ -236,6 +325,21 @@ export interface components {
              * @default 1.204
              */
             density: number;
+            /**
+             * Angle Of Attack Deg
+             * @default 0
+             */
+            angle_of_attack_deg: number;
+            /**
+             * Sideslip Deg
+             * @default 0
+             */
+            sideslip_deg: number;
+            /**
+             * Turbulence Intensity
+             * @default 0.01
+             */
+            turbulence_intensity: number;
         };
         /** ForceSample */
         ForceSample: {
@@ -246,6 +350,56 @@ export interface components {
             /** Cl */
             cl: number;
         };
+        /** Geometry */
+        Geometry: {
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Name */
+            name: string;
+            /** @default stl */
+            format: components["schemas"]["GeometryFormat"];
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id?: string;
+            /** @default pending_upload */
+            status: components["schemas"]["GeometryStatus"];
+            validation?: components["schemas"]["StlValidation"] | null;
+            /** Source Url */
+            source_url?: string | null;
+            /** Glb Url */
+            glb_url?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at?: string;
+        };
+        /** GeometryCreate */
+        GeometryCreate: {
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Name */
+            name: string;
+            /** @default stl */
+            format: components["schemas"]["GeometryFormat"];
+            /** Size Bytes */
+            size_bytes: number;
+        };
+        /**
+         * GeometryFormat
+         * @enum {string}
+         */
+        GeometryFormat: "stl" | "obj" | "glb";
         /** GeometryRef */
         GeometryRef: {
             /**
@@ -263,6 +417,32 @@ export interface components {
              * @default 1
              */
             scale: number;
+        };
+        /**
+         * GeometryStatus
+         * @enum {string}
+         */
+        GeometryStatus: "pending_upload" | "valid" | "invalid";
+        /**
+         * GeometryUpload
+         * @description Response of POST /api/geometries: the record plus a presigned PUT URL.
+         */
+        GeometryUpload: {
+            geometry: components["schemas"]["Geometry"];
+            /** Upload Url */
+            upload_url: string;
+            /**
+             * Upload Method
+             * @default PUT
+             * @constant
+             */
+            upload_method: "PUT";
+            /** Upload Headers */
+            upload_headers?: {
+                [key: string]: string;
+            };
+            /** Expires In */
+            expires_in: number;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -324,6 +504,7 @@ export interface components {
             step: number;
             /** History Tail */
             history_tail?: components["schemas"]["ForceSample"][];
+            artifact_keys?: components["schemas"]["ArtifactKeys"];
             artifacts?: components["schemas"]["ArtifactLinks"];
             /**
              * Created At
@@ -343,9 +524,16 @@ export interface components {
              * Format: uuid
              */
             case_id: string;
+            /**
+             * User Id
+             * @default anonymous
+             */
+            user_id: string;
             /** @default queued */
             status: components["schemas"]["RunStatus"];
             backend: components["schemas"]["SolverBackendKind"];
+            /** Stage */
+            stage?: string | null;
             /**
              * Progress
              * @default 0
@@ -358,6 +546,8 @@ export interface components {
             step: number;
             /** Error */
             error?: string | null;
+            /** Log Key */
+            log_key?: string | null;
             /** Log Url */
             log_url?: string | null;
             /**
@@ -376,10 +566,78 @@ export interface components {
             backend?: components["schemas"]["SolverBackendKind"] | null;
         };
         /**
+         * RunEvent
+         * @description Small event sent over WS /ws/runs/{id} (Redis pub/sub). Scalars and short lists only.
+         */
+        RunEvent: {
+            /**
+             * Type
+             * @default run_event
+             * @constant
+             */
+            type: "run_event";
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            status: components["schemas"]["RunStatus"];
+            /** Stage */
+            stage?: string | null;
+            /** Progress */
+            progress: number;
+            /** Step */
+            step: number;
+            /** Residuals */
+            residuals?: {
+                [key: string]: number;
+            } | null;
+            /** Cd */
+            cd?: number | null;
+            /** Cl */
+            cl?: number | null;
+            /** Log Tail */
+            log_tail?: string[];
+            /** Error */
+            error?: string | null;
+        };
+        /**
          * RunStatus
+         * @description queued -> meshing -> solving -> postprocessing -> done (or failed / cancelled).
          * @enum {string}
          */
-        RunStatus: "queued" | "running" | "completed" | "failed" | "cancelled";
+        RunStatus: "queued" | "meshing" | "solving" | "postprocessing" | "done" | "failed" | "cancelled";
+        /** SliceKeys */
+        SliceKeys: {
+            /** Field */
+            field: string;
+            /**
+             * Axis
+             * @enum {string}
+             */
+            axis: "x" | "y" | "z";
+            /** Header Key */
+            header_key: string;
+            /** Data Key */
+            data_key: string;
+        };
+        /**
+         * SliceLinks
+         * @description Server binary slice = JSON header (shape, axis, bounds, field, units) + Float32 payload.
+         */
+        SliceLinks: {
+            /** Field */
+            field: string;
+            /**
+             * Axis
+             * @enum {string}
+             */
+            axis: "x" | "y" | "z";
+            /** Header Url */
+            header_url: string;
+            /** Data Url */
+            data_url: string;
+        };
         /**
          * SolverBackendKind
          * @enum {string}
@@ -399,6 +657,11 @@ export interface components {
              * @default 100
              */
             force_read_interval: number;
+            /**
+             * Mesh Refinement Level
+             * @default 3
+             */
+            mesh_refinement_level: number;
         };
         /** SpherePrimitive */
         SpherePrimitive: {
@@ -415,6 +678,62 @@ export interface components {
                 number,
                 number
             ] | null;
+        };
+        /**
+         * StlValidation
+         * @description Result of the server-side STL check.
+         */
+        StlValidation: {
+            /** Ok */
+            ok: boolean;
+            /** Encoding */
+            encoding?: ("binary" | "ascii") | null;
+            /**
+             * Size Bytes
+             * @default 0
+             */
+            size_bytes: number;
+            /**
+             * Triangles
+             * @default 0
+             */
+            triangles: number;
+            /**
+             * Vertices
+             * @default 0
+             */
+            vertices: number;
+            /**
+             * Open Edges
+             * @default 0
+             */
+            open_edges: number;
+            /**
+             * Non Manifold Edges
+             * @default 0
+             */
+            non_manifold_edges: number;
+            /**
+             * Degenerate Triangles
+             * @default 0
+             */
+            degenerate_triangles: number;
+            /**
+             * Closed
+             * @default false
+             */
+            closed: boolean;
+            /** Bounds */
+            bounds?: [
+                number,
+                number,
+                number,
+                number,
+                number,
+                number
+            ] | null;
+            /** Errors */
+            errors?: string[];
         };
         /** ValidationError */
         ValidationError: {
@@ -509,6 +828,120 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Project"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    createGeometry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GeometryCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeometryUpload"];
+                };
+            };
+            /** @description Declared size exceeds the limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    completeGeometryUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                geometry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Geometry"];
+                };
+            };
+            /** @description Object not uploaded yet */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Uploaded file too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description STL failed validation (detail = StlValidation) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getGeometry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                geometry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Geometry"];
                 };
             };
             /** @description Validation Error */
@@ -622,7 +1055,9 @@ export interface operations {
     createRun: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "x-user-id"?: string | null;
+            };
             path: {
                 case_id: string;
             };
@@ -643,6 +1078,13 @@ export interface operations {
                     "application/json": components["schemas"]["Run"];
                 };
             };
+            /** @description User already has an active run */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -651,6 +1093,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Queue unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -673,6 +1122,53 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Run"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancelRun: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-user-id"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            /** @description Run belongs to another user */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run already finished */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -712,6 +1208,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getRunEventSchema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunEvent"];
                 };
             };
         };

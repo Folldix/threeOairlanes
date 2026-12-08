@@ -209,6 +209,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@aero-tunnel/api-client':
+        specifier: workspace:*
+        version: link:../../packages/api-client
       '@aero-tunnel/domain':
         specifier: workspace:*
         version: link:../../packages/domain

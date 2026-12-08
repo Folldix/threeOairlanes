@@ -1,3 +1,13 @@
 export * from "./store";
+export * from "./theme";
+export * from "./viewRegistry";
+export * from "./hotkeys";
+export * from "./exports";
+export * from "./serverStore";
 export * from "./components/primitives";
-export { ViewportCanvas } from "./components/ViewportCanvas";
+export * from "./components/charts";
+export * from "./components/AccuracyBadge";
+export * from "./components/ColorBar";
+export * from "./components/Wizard";
+export * from "./components/ViewportCanvas";
+export * from "./components/ResultViewport";

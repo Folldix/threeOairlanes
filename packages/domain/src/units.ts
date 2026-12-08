@@ -82,7 +82,74 @@ export function physicalVelocity(uLat: number, dt: number, dx: number): number {
   return (uLat * dx) / dt;
 }
 
-export type IssueSeverity = "error" | "warning";
+/** Мінімальне tau, яке дозволяє планувач (нижче в'язкість підіймається; Re стає «ефективним»). */
+export const TAU_MIN_SIM = TAU_WARN;
+/** Допустиме відносне відхилення ефективного Re від фізичного без попередження. */
+export const RE_MISMATCH_TOL = 0.02;
+
+/** Решіткове Re = u_lat * L_cells / nu_lat. */
+export function latticeReynolds(uLat: number, lengthCells: number, nuLat: number): number {
+  return (uLat * lengthCells) / nuLat;
+}
+
+export interface EffectiveMapping extends LatticeMapping {
+  /** Решіткове (ефективне) Re. */
+  reEffective: number;
+  /** В'язкість підняли через обмеження tau >= TAU_MIN_SIM. */
+  viscosityClamped: boolean;
+  lengthCells: number;
+}
+
+/**
+ * Відображення з обмеженням в'язкості: якщо фізичне nu_lat дає tau < TAU_MIN_SIM, nu_lat піднімається,
+ * а ефективне Re = u_lat*L/nu_lat стає меншим за фізичне.
+ */
+export function deriveEffective(i: DeriveInput, uLat: number): EffectiveMapping {
+  const raw = deriveFromULat(i, uLat);
+  const nuMin = nuLatticeFromTau(TAU_MIN_SIM);
+  const clamped = raw.nuLat < nuMin;
+  const nuLat = clamped ? nuMin : raw.nuLat;
+  return {
+    ...raw,
+    nuLat,
+    tau: tauFromNuLattice(nuLat),
+    reEffective: latticeReynolds(uLat, i.lengthCells, nuLat),
+    viscosityClamped: clamped,
+    lengthCells: i.lengthCells,
+  };
+}
+
+/** Попередження про невідповідність ефективного Re фізичному (або `null`). */
+export function reMismatchIssue(rePhysical: number, reEffective: number, tol = RE_MISMATCH_TOL): Issue | null {
+  if (!(rePhysical > 0) || !Number.isFinite(reEffective)) return null;
+  const rel = Math.abs(reEffective - rePhysical) / rePhysical;
+  if (rel <= tol) return null;
+  return {
+    severity: "warning",
+    path: "flow.reynolds",
+    message:
+      `Ефективне Re = ${reEffective.toFixed(0)} ≠ фізичному Re = ${rePhysical.toFixed(0)}: ` +
+      `через обмеження Ma/τ (τ ≥ ${TAU_MIN_SIM}) в'язкість у решітці піднято. ` +
+      `Збільште роздільність, зменште Re або перерахуйте на сервері (OpenFOAM).`,
+  };
+}
+
+/** Результат обмеження швидкості потоку до діапазону ядра (без «тихого» clamp: повертає issue). */
+export function clampInletVelocity(uLat: number): { uLat: number; clamped: boolean; issue: Issue | null } {
+  const u = Math.min(Math.max(uLat, 0), U_LAT_MAX);
+  if (u === uLat) return { uLat: u, clamped: false, issue: null };
+  return {
+    uLat: u,
+    clamped: true,
+    issue: {
+      severity: "warning",
+      path: "flow.inlet_velocity",
+      message: `Швидкість обмежено ядром: u_lat ${uLat.toFixed(3)} → ${u.toFixed(3)} (макс. ${U_LAT_MAX}). Фактичне Re менше за задане.`,
+    },
+  };
+}
+
+export type IssueSeverity = "error" | "warning" | "info";
 export interface Issue {
   severity: IssueSeverity;
   /** Шлях поля, напр. `domain.nx`. */

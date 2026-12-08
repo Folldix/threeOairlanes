@@ -1,7 +1,21 @@
+import { Emitter } from "../types";
 import type {
-  BackendStatus, Scalars, SolverBackend, SolverError, SolverErrorKind, SolverInfo, SolverInitOptions,
-  Unsubscribe, VelocitySlice,
+  BackendCapabilities, BackendStatus, GeometryInfo, ParticleFrame, Scalars, SliceFrame,
+  SolverBackend, SolverError, SolverErrorKind, SolverInfo, SolverInitOptions, Unsubscribe,
 } from "../types";
+
+/**
+ * ТИМЧАСОВА МІНІМАЛЬНА АДАПТАЦІЇ під 3D-інтерфейс `SolverBackend` (веб-агент, крок 3).
+ * Rust-оболонка поки 2D (циліндр): 3D-методи — заглушки з типізованою помилкою `InvalidConfig`;
+ * 2D-зріз (ux,uy) перетворюється на SliceFrame { axis: "xy", field: "speed" } (решіткова |u|, БЕЗ нормування на uInlet).
+ * Повну реалізацію (3D, зрізи за запитом, частинки, геометрія) має зробити tauri-агент.
+ */
+interface LegacyVelocitySlice {
+  width: number;
+  height: number;
+  step: number;
+  data: Float32Array;
+}
 
 /**
  * Міст до нативного потоку симуляції (apps/desktop/src-tauri).
@@ -14,22 +28,11 @@ import type {
 
 type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-class Emitter<T> {
-  private subs = new Set<(v: T) => void>();
-  on(cb: (v: T) => void): Unsubscribe {
-    this.subs.add(cb);
-    return () => this.subs.delete(cb);
-  }
-  emit(v: T): void {
-    for (const cb of this.subs) cb(v);
-  }
-}
-
 export const SLICE_MAGIC = 0x434c5341; // "ASLC" LE
 export const SLICE_HEADER_LEN = 24;
 
 /** Розбір бінарного зрізу без копіювання: `data` — view на той самий ArrayBuffer. */
-export function parseSlice(buf: ArrayBuffer): VelocitySlice {
+export function parseSlice(buf: ArrayBuffer): LegacyVelocitySlice {
   if (buf.byteLength < SLICE_HEADER_LEN) throw new Error("slice: коротший за заголовок");
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== SLICE_MAGIC) throw new Error("slice: невірний magic");
@@ -66,7 +69,8 @@ export class TauriBackend implements SolverBackend {
   private core: { invoke: InvokeFn } | null = null;
   private unlisten: Array<() => void> = [];
   private scalars = new Emitter<Scalars>();
-  private slices = new Emitter<VelocitySlice>();
+  private slices = new Emitter<SliceFrame>();
+  private particleFrames = new Emitter<ParticleFrame>();
   private statuses = new Emitter<BackendStatus>();
   private errors = new Emitter<SolverError>();
   private pendingInit: { resolve: (i: SolverInfo) => void; reject: (e: SolverError) => void } | null = null;
@@ -85,10 +89,11 @@ export class TauriBackend implements SolverBackend {
 
   async init(opts: SolverInitOptions): Promise<SolverInfo> {
     const { config } = opts;
-    if (!config.cylinder || opts.obstacleMask) {
+    const cyl = opts.obstacle?.kind === "cylinder" ? opts.obstacle : null;
+    if (!cyl) {
       const e: SolverError = {
         kind: "InvalidConfig",
-        message: "TauriBackend наразі підтримує лише циліндр (config.cylinder); obstacleMask не підтримується",
+        message: "TauriBackend наразі підтримує лише 2D-циліндр (obstacle.kind = \"cylinder\"); 3D чекає на оновлення Rust-оболонки",
       };
       this.errors.emit(e);
       throw e;
@@ -112,7 +117,10 @@ export class TauriBackend implements SolverBackend {
       const channel = new core.Channel<ArrayBuffer>();
       channel.onmessage = (buf) => {
         try {
-          this.slices.emit(parseSlice(buf));
+          const s = parseSlice(buf);
+          const speed = new Float32Array(s.width * s.height);
+          for (let i = 0; i < speed.length; i++) speed[i] = Math.hypot(s.data[2 * i] ?? 0, s.data[2 * i + 1] ?? 0);
+          this.slices.emit({ axis: "xy", index: 0, field: "speed", width: s.width, height: s.height, step: s.step, format: "f32", data: speed });
         } catch (err) {
           this.errors.emit({ kind: "Readback", message: err instanceof Error ? err.message : String(err) });
         }
@@ -126,7 +134,7 @@ export class TauriBackend implements SolverBackend {
           ny: config.ny,
           nuLattice: config.nuLattice,
           uInlet: config.uInlet,
-          cylinder: config.cylinder,
+          cylinder: { cx: cyl.cx, cy: cyl.cy, r: cyl.r },
           forceReadbackInterval: config.forceReadbackInterval,
           sliceStride: config.sliceStride,
         },
@@ -147,7 +155,7 @@ export class TauriBackend implements SolverBackend {
       case "ready":
         this.setStatus("ready");
         this.pendingInit?.resolve({
-          nx: s.nx, ny: s.ny, nz: 1, sliceWidth: s.sliceWidth, sliceHeight: s.sliceHeight,
+          nx: s.nx, ny: s.ny, nz: 1, memoryBytes: 0,
         });
         this.pendingInit = null;
         break;
@@ -166,13 +174,28 @@ export class TauriBackend implements SolverBackend {
     });
   }
 
+  capabilities(): Promise<BackendCapabilities> {
+    return Promise.resolve({
+      kind: "tauri", available: true, maxCells: null, maxBufferBytes: null, adapterName: null,
+      geometryParsing: false, particles: false, sliceFormats: ["f32"],
+    });
+  }
+  loadGeometry(): Promise<GeometryInfo> {
+    return Promise.reject({ kind: "InvalidConfig", message: "TauriBackend: геометрія ще не підтримується" } satisfies SolverError);
+  }
+  releaseGeometry(): void { /* заглушка */ }
+  setAngles(): void { /* заглушка: 3D кути ще не підтримуються */ }
+  setSliceRequest(): void { /* заглушка: Rust віддає один фіксований 2D-зріз */ }
+  setParticles(): void { /* заглушка */ }
+
   start(): void { this.call("start"); }
   pause(): void { this.call("pause"); }
   reset(): void { this.call("reset"); }
   setInletVelocity(uLat: number): void { this.call("set_params", { params: { inletVelocity: uLat } }); }
 
   onScalars(cb: (s: Scalars) => void): Unsubscribe { return this.scalars.on(cb); }
-  onSlice(cb: (s: VelocitySlice) => void): Unsubscribe { return this.slices.on(cb); }
+  onSlice(cb: (s: SliceFrame) => void): Unsubscribe { return this.slices.on(cb); }
+  onParticles(cb: (p: ParticleFrame) => void): Unsubscribe { return this.particleFrames.on(cb); }
   onStatus(cb: (s: BackendStatus) => void): Unsubscribe { return this.statuses.on(cb); }
   onError(cb: (e: SolverError) => void): Unsubscribe { return this.errors.on(cb); }
 

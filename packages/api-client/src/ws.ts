@@ -1,7 +1,14 @@
-import { isRunEvent, type RunEvent } from "./runEvents";
+import type { RunEvent } from "./types";
+
+export function isRunEvent(value: unknown): value is RunEvent {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return v["type"] === "run_event" && typeof v["run_id"] === "string" && typeof v["status"] === "string";
+}
 
 export interface RunSocketHandlers {
   onEvent: (e: RunEvent) => void;
+  onOpen?: () => void;
   onClose?: (ev: CloseEvent) => void;
   onError?: (ev: Event) => void;
 }
@@ -17,7 +24,11 @@ export function subscribeRun(baseWsUrl: string, runId: string, h: RunSocketHandl
       /* ігноруємо некоректні кадри */
     }
   };
+  if (h.onOpen) ws.onopen = h.onOpen;
   if (h.onClose) ws.onclose = h.onClose;
   if (h.onError) ws.onerror = h.onError;
   return () => ws.close();
 }
+
+/** `http(s)://host` -> `ws(s)://host`. */
+export const toWsUrl = (httpUrl: string): string => httpUrl.replace(/^http/, "ws");

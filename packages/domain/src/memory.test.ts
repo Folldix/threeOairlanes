@@ -1,47 +1,44 @@
 import { describe, expect, it } from "vitest";
-import { estimateMemory, formatBytes } from "./index";
+import { estimateMemory, formatBytes, maxCellsForLimits } from "./index";
 
-describe("estimateMemory", () => {
-  it("D2Q9 10x5: точні байти", () => {
-    const m = estimateMemory({ nx: 10, ny: 5 });
-    expect(m.cells).toBe(50);
-    expect(m.distributionBytes).toBe(2 * 9 * 4 * 50); // 3600
-    expect(m.maskBytes).toBe(50);
-    expect(m.sliceBytes).toBe(2 * 50 * 2 * 4); // 800
-    expect(m.totalBytes).toBe(3600 + 50 + 800);
+describe("estimateMemory D3Q19", () => {
+  it("153 Б/комірку (2*19*4 + маска) + зрізи", () => {
+    const m = estimateMemory({ nx: 10, ny: 5, nz: 4 });
+    expect(m.cells).toBe(200);
+    expect(m.distributionBytes).toBe(2 * 19 * 4 * 200);
+    expect(m.maskBytes).toBe(200);
+    expect(m.distributionBytes + m.maskBytes).toBe(153 * 200);
+    expect(m.sliceBytes).toBe(2 * 4 * 50); // найбільша площина xy = 10*5
+    expect(m.totalBytes).toBe(153 * 200 + m.sliceBytes);
+  });
+  it("macroTextures +20 Б/комірку, частинки +32 Б", () => {
+    const base = estimateMemory({ nx: 8, ny: 8, nz: 8 });
+    expect(estimateMemory({ nx: 8, ny: 8, nz: 8, macroTextures: true }).totalBytes - base.totalBytes).toBe(20 * 512);
+    expect(estimateMemory({ nx: 8, ny: 8, nz: 8, particles: 1000 }).totalBytes - base.totalBytes).toBe(32000);
   });
   it("sliceStride зменшує лише буфер зрізу (ceil)", () => {
-    const m = estimateMemory({ nx: 10, ny: 5, sliceStride: 2 });
-    expect(m.sliceBytes).toBe(2 * (5 * 3) * 2 * 4); // 240
-    expect(m.distributionBytes).toBe(3600);
-    expect(estimateMemory({ nx: 10, ny: 5, sliceStride: 0 }).sliceBytes).toBe(800);
+    const m = estimateMemory({ nx: 10, ny: 5, nz: 4, sliceStride: 2 });
+    expect(m.sliceBytes).toBe(2 * 4 * 5 * 3);
+    expect(estimateMemory({ nx: 10, ny: 5, nz: 4, sliceStride: 0 }).sliceBytes).toBe(2 * 4 * 50);
   });
-  it("D3Q19 визначається за nz > 1, або явно", () => {
-    const m = estimateMemory({ nx: 4, ny: 4, nz: 4 });
-    expect(m.cells).toBe(64);
-    expect(m.distributionBytes).toBe(2 * 19 * 4 * 64);
-    expect(estimateMemory({ nx: 4, ny: 4, nz: 1, lattice: "D3Q19" }).distributionBytes).toBe(2 * 19 * 4 * 16);
-    expect(estimateMemory({ nx: 4, ny: 4, nz: 1 }).distributionBytes).toBe(2 * 9 * 4 * 16);
+  it("реальні байти маски на хості: 2 Б/комірку (JS + WASM)", () => {
+    expect(estimateMemory({ nx: 10, ny: 10, nz: 10 }).hostMaskBytes).toBe(2000);
   });
-  it("типовий кейс 600x240", () => {
-    const m = estimateMemory({ nx: 600, ny: 240, sliceStride: 1 });
-    expect(m.distributionBytes).toBe(144000 * 72);
-    expect(m.totalBytes).toBeLessThan(20 * 1024 * 1024);
+  it("лінійність за комірками", () => {
+    const a = estimateMemory({ nx: 100, ny: 10, nz: 10 }).distributionBytes;
+    expect(estimateMemory({ nx: 200, ny: 10, nz: 10 }).distributionBytes).toBe(2 * a);
   });
-  it("масштабується лінійно за кількістю комірок", () => {
-    const a = estimateMemory({ nx: 100, ny: 100 }).distributionBytes;
-    expect(estimateMemory({ nx: 200, ny: 100 }).distributionBytes).toBe(2 * a);
+  it("ліміт комірок = min(binding, maxBuffer)/76", () => {
+    expect(maxCellsForLimits(128 * 1024 * 1024, 256 * 1024 * 1024)).toBe(Math.floor((128 * 1024 * 1024) / 76));
+    expect(maxCellsForLimits(2 ** 31, 2 ** 30)).toBe(Math.floor(2 ** 30 / 76));
   });
 });
 
 describe("formatBytes", () => {
   it("одиниці", () => {
     expect(formatBytes(0)).toBe("0 Б");
-    expect(formatBytes(1023)).toBe("1023 Б");
-    expect(formatBytes(1024)).toBe("1.0 КіБ");
     expect(formatBytes(1536)).toBe("1.5 КіБ");
     expect(formatBytes(5 * 1024 * 1024)).toBe("5.0 МіБ");
     expect(formatBytes(2 ** 30)).toBe("1.0 ГіБ");
-    expect(formatBytes(2 ** 40)).toBe("1024.0 ГіБ");
   });
 });

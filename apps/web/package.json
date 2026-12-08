@@ -10,6 +10,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "@aero-tunnel/api-client": "workspace:*",
     "@aero-tunnel/domain": "workspace:*",
     "@aero-tunnel/render": "workspace:*",
     "@aero-tunnel/solver-backend": "workspace:*",

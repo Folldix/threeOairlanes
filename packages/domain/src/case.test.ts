@@ -4,14 +4,20 @@ import {
   caseReynolds,
   caseToSolverConfig,
   caseToSolverPlan,
-  defaultCylinderCase,
+  cylinderCase,
+  defaultCase,
   hasErrors,
+  meshCase,
   sliceStrideFor,
+  sphereCase,
   validateCase,
+  velocityForRe,
+  wallBoundaryFor,
+  type MeshModelInfo,
 } from "./index";
 
 const mk = (f?: (c: CaseCreate) => void): CaseCreate => {
-  const c = (JSON.parse(JSON.stringify(defaultCylinderCase())) as CaseCreate);
+  const c = JSON.parse(JSON.stringify(defaultCase())) as CaseCreate;
   f?.(c);
   return c;
 };
@@ -20,135 +26,130 @@ const paths = (c: CaseCreate, sev: "error" | "warning" = "error") =>
     .filter((i) => i.severity === sev)
     .map((i) => i.path);
 
-describe("validateCase", () => {
-  it("типовий кейс без помилок і попереджень", () => {
-    expect(validateCase(defaultCylinderCase())).toEqual([]);
+describe("validateCase (3D)", () => {
+  it("типовий кейс (сфера) без помилок і попереджень", () => {
+    expect(validateCase(defaultCase())).toEqual([]);
   });
-  it("нескінченні/нульові/від'ємні розміри", () => {
+  it("нульові/від'ємні/NaN розміри", () => {
     expect(paths(mk((c) => (c.domain.size_x = 0)))).toContain("domain.size_x");
-    expect(paths(mk((c) => (c.domain.size_y = -1)))).toContain("domain.size_y");
-    expect(paths(mk((c) => (c.domain.size_z = Number.NaN)))).toContain("domain.size_z");
-    expect(paths(mk((c) => (c.domain.size_x = Infinity)))).toContain("domain.size_x");
+    expect(paths(mk((c) => (c.domain.size_z = -1)))).toContain("domain.size_z");
+    expect(paths(mk((c) => (c.domain.size_y = Number.NaN)))).toContain("domain.size_y");
   });
-  it("нецілі/завеликі/малі nx, ny", () => {
+  it("розміри сітки: нецілі, завеликі, малі", () => {
     expect(paths(mk((c) => (c.domain.nx = 600.5)))).toContain("domain.nx");
     expect(paths(mk((c) => (c.domain.nx = 5000)))).toContain("domain.nx");
-    expect(paths(mk((c) => (c.domain.nx = 3)))).toContain("domain.nx");
-    expect(paths(mk((c) => (c.domain.ny = 2)))).toContain("domain.ny");
+    expect(paths(mk((c) => (c.domain.nz = 2)))).toContain("domain.nz");
   });
-  it("2D вимагає nz = 1", () => {
-    expect(paths(mk((c) => (c.domain.nz = 4)))).toContain("domain.nz");
+  it("кубічність комірок", () => {
+    expect(paths(mk((c) => (c.domain.ny = c.domain.ny + 10)))).toContain("domain.ny");
   });
-  it("непозитивні параметри потоку та опорні величини", () => {
+  it("α, β поза ±90° — помилка; α ≠ 0 вимагає freestream", () => {
+    expect(paths(mk((c) => (c.flow.angle_of_attack_deg = 120)))).toContain("flow.angle_of_attack_deg");
+    const c = mk((x) => (x.flow.angle_of_attack_deg = 5));
+    expect(validateCase(c, { wallBoundary: "freeSlip" }).some((i) => i.path === "solver.wall_boundary")).toBe(true);
+    expect(validateCase(c, { wallBoundary: "freestream" }).some((i) => i.path === "solver.wall_boundary")).toBe(false);
+    expect(wallBoundaryFor(c)).toBe("freestream");
+    expect(wallBoundaryFor(mk())).toBe("freeSlip");
+  });
+  it("непозитивні параметри потоку", () => {
     expect(paths(mk((c) => (c.flow.inlet_velocity = 0)))).toContain("flow.inlet_velocity");
-    expect(paths(mk((c) => (c.flow.inlet_velocity = -3)))).toContain("flow.inlet_velocity");
     expect(paths(mk((c) => (c.flow.kinematic_viscosity = 0)))).toContain("flow.kinematic_viscosity");
-    expect(paths(mk((c) => (c.flow.density = -1)))).toContain("flow.density");
-    expect(paths(mk((c) => (c.reference.length = 0)))).toContain("reference.length");
     expect(paths(mk((c) => (c.reference.area = 0)))).toContain("reference.area");
   });
-  it("K < 1", () => {
-    expect(paths(mk((c) => c.solver && (c.solver.force_read_interval = 0)))).toContain("solver.force_read_interval");
+  it("модель торкається входу/виходу, виходить за межі", () => {
+    expect(paths(mk((c) => c.geometry.kind === "sphere" && (c.geometry.center = [0.02, 0.1, 0.1])))).toContain("geometry.center");
+    expect(paths(mk((c) => c.geometry.kind === "sphere" && (c.geometry.center = [0.3, 0.01, 0.1])))).toContain("geometry.center");
   });
-  it("неквадратні комірки", () => {
-    expect(paths(mk((c) => (c.domain.ny = 100)))).toContain("domain.ny");
-    // у межах 2 % допускається
-    expect(paths(mk((c) => (c.domain.ny = 241)))).not.toContain("domain.ny");
-  });
-  it("сітки та сфера не підтримуються", () => {
-    expect(paths(mk((c) => (c.geometry = { kind: "sphere", diameter: 0.05, center: [0.25, 0.2, 0] } as CaseCreate["geometry"])))).toContain("geometry");
-    expect(paths(mk((c) => (c.geometry = { kind: "mesh" } as unknown as CaseCreate["geometry"])))).toContain("geometry");
-  });
-  it("циліндр: діаметр, межі X/Y, блокування, роздільність", () => {
-    expect(paths(mk((c) => c.geometry.kind === "cylinder" && (c.geometry.diameter = 0)))).toContain("geometry.diameter");
-    // торкається входу
-    expect(paths(mk((c) => c.geometry.kind === "cylinder" && (c.geometry.center = [0.02, 0.2, 0])))).toContain("geometry.center");
-    // торкається виходу
-    expect(paths(mk((c) => c.geometry.kind === "cylinder" && (c.geometry.center = [0.99, 0.2, 0])))).toContain("geometry.center");
-    // виходить по Y
-    expect(paths(mk((c) => c.geometry.kind === "cylinder" && (c.geometry.center = [0.5, 0.01, 0])))).toContain("geometry.center");
-    // блокування > 25 %
-    const blk = mk((c) => {
-      if (c.geometry.kind === "cylinder") c.geometry.diameter = 0.12;
-    });
-    expect(paths(blk, "warning")).toContain("geometry.diameter");
-    // мало комірок на D
-    const coarse = mk((c) => {
-      if (c.geometry.kind === "cylinder") c.geometry.diameter = 0.01;
-    });
+  it("мало комірок на D — попередження", () => {
+    const coarse = mk((c) => c.geometry.kind === "sphere" && (c.geometry.diameter = 0.01));
     expect(validateCase(coarse).some((i) => i.severity === "warning" && i.message.includes("комірок"))).toBe(true);
   });
-  it("попередження про пам'ять > 1 ГіБ", () => {
-    const big = mk((c) => {
-      c.domain.nx = 4096;
-      c.domain.ny = 4096;
-      c.domain.size_x = 4.096;
-      c.domain.size_y = 4.096;
-      if (c.geometry.kind === "cylinder") c.geometry.center = [1, 2, 0];
-      c.reference.length = 0.5;
-    });
-    expect(paths(big, "warning")).toContain("domain.nx");
+  it("ліміт пристрою -> помилка", () => {
+    const c = defaultCase();
+    expect(validateCase(c, { maxCells: 1000 }).some((i) => i.severity === "error" && i.path === "domain.nx")).toBe(true);
+    expect(validateCase(c, { maxCells: 1e9 })).toEqual([]);
   });
-  it("hasErrors розрізняє error і warning", () => {
-    expect(hasErrors([])).toBe(false);
+  it("mesh без моделі — помилка; незамкнена — попередження", () => {
+    const info: MeshModelInfo = { sizeM: [0.1, 0.02, 0.15], frontalAreaM2: 0.003, closed: true, openEdges: 0, nonManifoldEdges: 0, triangles: 100 };
+    const m = meshCase({ name: "m", scale: 1, info, velocity: 0.3 });
+    expect(validateCase(m).some((i) => i.path === "geometry" && i.severity === "error")).toBe(true);
+    expect(validateCase(m, { mesh: info })).toEqual([]);
+    const open = validateCase(m, { mesh: { ...info, closed: false, openEdges: 4 } });
+    expect(open.some((i) => i.severity === "warning" && i.path === "geometry")).toBe(true);
+  });
+  it("hasErrors розрізняє error/warning/info", () => {
+    expect(hasErrors([{ severity: "info", path: "x", message: "m" }])).toBe(false);
     expect(hasErrors([{ severity: "warning", path: "x", message: "m" }])).toBe(false);
     expect(hasErrors([{ severity: "error", path: "x", message: "m" }])).toBe(true);
   });
 });
 
-describe("caseToSolverConfig / Plan", () => {
-  const c = defaultCylinderCase();
-  const cfg = caseToSolverConfig(c);
+describe("caseToSolverPlan", () => {
+  const c = defaultCase();
+  const p = caseToSolverPlan(c);
+  const cfg = p.config;
 
-  it("циліндр у комірках", () => {
-    const dx = 1.0 / 600;
-    expect(cfg.cylinder).toBeDefined();
-    expect(cfg.cylinder?.cx).toBeCloseTo(0.25 / dx, 9); // 150
-    expect(cfg.cylinder?.cy).toBeCloseTo(0.2015 / dx, 9);
-    expect(cfg.cylinder?.r).toBeCloseTo(15, 9);
-    expect(cfg.charLengthCells).toBeCloseTo(30, 9);
+  it("сфера в комірках, центр за конвенцією", () => {
+    expect(p.obstacle.kind).toBe("sphere");
+    if (p.obstacle.kind !== "sphere") return;
+    expect(p.obstacle.r * 2).toBeCloseTo(24, 6);
+    expect(p.obstacle.cy).toBeCloseTo(cfg.ny / 2, 6);
+    expect(p.obstacle.cz).toBeCloseTo(cfg.nz / 2, 6);
+    expect(p.obstacle.cx - p.obstacle.r).toBeGreaterThanOrEqual(1);
+    expect(p.obstacle.cx + p.obstacle.r).toBeLessThan(cfg.nx - 1);
   });
-  it("перешкода не торкається x=0 та x=nx-1", () => {
-    const cy = cfg.cylinder;
-    if (!cy) throw new Error("no cylinder");
-    expect(cy.cx - cy.r).toBeGreaterThanOrEqual(1);
-    expect(cy.cx + cy.r).toBeLessThan(cfg.nx - 1);
-    expect(cy.cy - cy.r).toBeGreaterThan(0);
-    expect(cy.cy + cy.r).toBeLessThan(cfg.ny);
-  });
-  it("решіткові параметри узгоджені з Re і tau", () => {
-    expect(cfg.nx).toBe(600);
-    expect(cfg.ny).toBe(240);
-    expect(cfg.uInlet).toBeCloseTo(0.05, 12);
+  it("char L та площа в комірках; Re збігається за відсутності обмежень", () => {
+    expect(cfg.charLengthCells).toBeCloseTo(24, 6);
+    expect(cfg.refAreaCells).toBeCloseTo(Math.PI * 144, 4);
+    expect((cfg.uInlet * cfg.charLengthCells) / cfg.nuLattice).toBeCloseTo(caseReynolds(c), 6);
+    expect(p.mapping.viscosityClamped).toBe(false);
+    expect(cfg.wallBoundary).toBe("freeSlip");
     expect(cfg.forceReadbackInterval).toBe(100);
-    expect(cfg.collision).toBe("trt");
-    expect(cfg.yBoundary).toBe("freeSlip");
-    const re = (cfg.uInlet * cfg.charLengthCells) / cfg.nuLattice;
-    expect(re).toBeCloseTo(caseReynolds(c), 6);
   });
-  it("targetULat і collision з опцій", () => {
-    const p = caseToSolverPlan(c, { targetULat: 0.03, collision: "bgk" });
-    expect(p.config.uInlet).toBe(0.03);
-    expect(p.config.collision).toBe("bgk");
-    expect(p.mapping.re).toBeCloseTo((0.03 * 30) / p.config.nuLattice, 6);
+  it("високий Re: в'язкість піднято, ефективне Re ≠ фізичному -> попередження", () => {
+    const hi = caseToSolverPlan(mk((x) => (x.flow.inlet_velocity = 20)));
+    expect(hi.mapping.viscosityClamped).toBe(true);
+    expect(hi.mapping.reEffective).toBeLessThan(hi.mapping.re);
+    expect(hi.issues.some((i) => i.path === "flow.reynolds")).toBe(true);
+    expect(hi.config.nuLattice).toBeGreaterThan(0.003);
   });
-  it("plan містить issues валідації та стабільності", () => {
-    const p = caseToSolverPlan(mk((c2) => (c2.flow.inlet_velocity = 15)));
-    // Re ~ 5e4 на 30 комірках: tau -> 0.5
-    expect(p.issues.some((i) => i.path === "solver.tau")).toBe(true);
-    const bad = caseToSolverPlan(mk((c2) => (c2.domain.ny = 100)));
-    expect(hasErrors(bad.issues)).toBe(true);
+  it("α ≠ 0 -> freestream і кути у конфігу", () => {
+    const a = caseToSolverConfig(mk((x) => ((x.flow.angle_of_attack_deg = 8), (x.flow.sideslip_deg = -3))));
+    expect(a.wallBoundary).toBe("freestream");
+    expect(a.angleOfAttackDeg).toBe(8);
+    expect(a.sideslipDeg).toBe(-3);
   });
-  it("K береться з solver.force_read_interval", () => {
-    expect(caseToSolverConfig(mk((c2) => c2.solver && (c2.solver.force_read_interval = 25))).forceReadbackInterval).toBe(25);
+  it("циліндр: екструзія на всю ширину по z", () => {
+    const cy = cylinderCase({ diameter: 0.05, velocity: velocityForRe(100, 0.05) });
+    const pl = caseToSolverPlan(cy);
+    expect(pl.obstacle.kind).toBe("cylinder");
+    if (pl.obstacle.kind !== "cylinder") return;
+    expect(pl.obstacle.z0).toBeCloseTo(0, 6);
+    expect(pl.obstacle.z1).toBeCloseTo(pl.config.nz, 6);
   });
-  it("caseReynolds", () => {
-    expect(caseReynolds(c)).toBeCloseTo((0.03 * 0.05) / 1.516e-5, 9);
+  it("mesh: geometry-перешкода з lengthCells і zUp", () => {
+    const info: MeshModelInfo = { sizeM: [0.1, 0.02, 0.15], frontalAreaM2: 0.003, closed: true, openEdges: 0, nonManifoldEdges: 0, triangles: 100 };
+    const pl = caseToSolverPlan(meshCase({ name: "m", scale: 1, info, velocity: 0.3 }), { zUp: true, mesh: info });
+    expect(pl.obstacle).toMatchObject({ kind: "geometry", zUp: true });
+    if (pl.obstacle.kind === "geometry") expect(pl.obstacle.lengthCells).toBeCloseTo(24, 6);
   });
-  it("sliceStrideFor: ceil(nx/1024)", () => {
-    expect(sliceStrideFor(1)).toBe(1);
+  it("targetULat і collision з опцій; uLat поза діапазоном -> issue, не тиха зміна", () => {
+    const q = caseToSolverPlan(c, { targetULat: 0.03, collision: "bgk" });
+    expect(q.config.uInlet).toBe(0.03);
+    expect(q.config.collision).toBe("bgk");
+    const over = caseToSolverPlan(c, { targetULat: 0.3 });
+    expect(over.config.uInlet).toBe(0.2);
+    expect(over.issues.some((i) => i.path === "flow.inlet_velocity" && i.severity === "warning")).toBe(true);
+  });
+  it("sliceStrideFor", () => {
     expect(sliceStrideFor(1024)).toBe(1);
     expect(sliceStrideFor(1025)).toBe(2);
-    expect(sliceStrideFor(4096)).toBe(4);
+    expect(sliceStrideFor(10, 4096, 10)).toBe(4);
+  });
+  it("sphereCase: кубічні комірки", () => {
+    const s = sphereCase({ diameter: 0.1, velocity: 1 });
+    const d = s.domain;
+    expect(d.size_y / d.ny).toBeCloseTo(d.size_x / d.nx, 12);
+    expect(d.size_z / d.nz).toBeCloseTo(d.size_x / d.nx, 12);
   });
 });

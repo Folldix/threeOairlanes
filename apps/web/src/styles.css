@@ -1,6 +1,51 @@
 @import "tailwindcss";
 @source "../../../packages/ui/src";
 
-:root { color-scheme: dark; }
+/* Семантичні кольори: темна тема за замовчуванням, `.light` — режим презентації. */
+@theme inline {
+  --color-app: var(--app);
+  --color-panel: var(--panel);
+  --color-raise: var(--raise);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+}
+:root {
+  color-scheme: dark;
+  --app: #1e1f22;
+  --panel: #25262a;
+  --raise: #2f3136;
+  --line: #3a3c42;
+  --fg: #e4e4e7;
+  --muted: #9a9ca3;
+  --accent: #059669;
+  --accent-hover: #10b981;
+  --warn: #fcd34d;
+  --danger: #fca5a5;
+  --info: #93c5fd;
+}
+:root.light {
+  color-scheme: light;
+  --app: #f2f3f5;
+  --panel: #ffffff;
+  --raise: #e8eaee;
+  --line: #cfd3da;
+  --fg: #1c1e22;
+  --muted: #5b6068;
+  --accent: #047857;
+  --accent-hover: #059669;
+  --warn: #92400e;
+  --danger: #b91c1c;
+  --info: #1d4ed8;
+}
 html, body, #root { height: 100%; margin: 0; }
-body { background: #1e1f22; color: #e4e4e7; font-family: Inter, system-ui, sans-serif; }
+body { background: var(--app); color: var(--fg); font-family: Inter, system-ui, sans-serif; }
+.tabular { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
+}
