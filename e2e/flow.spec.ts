@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { nudgeSlider, num, openExample, startLowRes } from "./helpers";
+import { nudgeSlider, num, openExample, requireWebGpu, startLowRes } from "./helpers";
 
 const EXAMPLES = "apps/web/public/examples";
 
 test.describe("Основний потік: Модель -> Труба -> Потік -> Запуск -> Результати", () => {
   test.beforeEach(async ({ page }) => {
+    await requireWebGpu(page);
     page.on("pageerror", (e) => console.error("pageerror:", e.message));
   });
 

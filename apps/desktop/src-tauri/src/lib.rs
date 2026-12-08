@@ -56,6 +56,10 @@ pub fn run() {
         .manage(geometry_store::MaskStore::default())
         .manage(PendingDeepLink::default())
         .setup(|app| {
+            // Updater лише в release: у dev `plugins.updater.pubkey` може бути плейсхолдером
+            // (парсинг ключа при ініціалізації плагіна інакше валить запуск).
+            #[cfg(all(not(debug_assertions), any(target_os = "macos", windows, target_os = "linux")))]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
             let handle = app.handle().clone();
             let events: EventFn = Arc::new(move |e| {
                 let res = match e {

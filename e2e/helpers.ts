@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 /** Числовий вміст `data-testid` (формат `—` -> NaN). */
 export async function num(page: Page, testId: string): Promise<number> {
@@ -27,4 +27,15 @@ export async function nudgeSlider(page: Page, testId: string, key: "ArrowLeft" |
   const thumb = page.getByTestId(testId).getByRole("slider");
   await thumb.focus();
   for (let i = 0; i < times; i++) await thumb.press(key);
+}
+
+/** Пропускає тест, якщо у браузері немає WebGPU-адаптера (типово для CI без GPU). */
+export async function requireWebGpu(page: Page): Promise<void> {
+  await page.goto("/");
+  const ok = await page.evaluate(async () => {
+    const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+    if (!gpu) return false;
+    try { return (await gpu.requestAdapter()) !== null; } catch { return false; }
+  });
+  test.skip(!ok, "WebGPU-адаптер недоступний (CI без GPU)");
 }

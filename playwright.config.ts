@@ -15,13 +15,20 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  reporter: [["list"]],
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
   use: {
     baseURL: ORIGIN,
-    channel: "msedge",
+    // Локально — системний Edge (WebGPU у штатній збірці); у CI — вбудований chromium (`playwright install chromium`).
+    ...(process.env.CI ? {} : { channel: "msedge" as const }),
     headless: true,
     launchOptions: {
-      args: ["--enable-unsafe-webgpu", "--enable-features=WebGPU,Vulkan", "--ignore-gpu-blocklist"],
+      args: [
+        "--enable-unsafe-webgpu",
+        "--enable-features=WebGPU,Vulkan",
+        "--ignore-gpu-blocklist",
+        // Опційно: програмний WebGPU (SwiftShader) у CI — повільно; без нього GPU-тести пропускаються.
+        ...(process.env.E2E_SOFTWARE_GPU ? ["--use-angle=swiftshader", "--use-webgpu-adapter=swiftshader"] : []),
+      ],
     },
     trace: "retain-on-failure",
   },

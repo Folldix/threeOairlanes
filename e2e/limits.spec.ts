@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { openExample } from "./helpers";
+import { openExample, requireWebGpu } from "./helpers";
 
 test("(д) перевищення ліміту пам'яті браузера -> підказка переходу в десктоп (dev-хук ?maxCells=)", async ({ page }) => {
+  await requireWebGpu(page);
   // `?maxCells=` (лише dev) примусово занижує ліміт комірок: «низька» (≈0.8 млн) влазить, решта — ні.
   await openExample(page, "sphere", "/?maxCells=1500000");
   await page.getByTestId("step-4").click();
@@ -16,6 +17,7 @@ test("(д) перевищення ліміту пам'яті браузера ->
 });
 
 test("(д') без ліміту всі доступні пресети не блокуються підказкою для малої сітки", async ({ page }) => {
+  await requireWebGpu(page);
   await openExample(page, "sphere");
   await page.getByTestId("step-4").click();
   await expect(page.getByTestId("preset-low")).toHaveAttribute("data-blocked", "false");

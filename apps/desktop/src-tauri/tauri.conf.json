@@ -23,11 +23,30 @@
       "csp": {
         "default-src": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
-        "style-src": "'self' 'unsafe-inline'",
-        "img-src": "'self' data: blob: asset: http://asset.localhost",
+        "style-src": "'self'",
+        "style-src-attr": "'unsafe-inline'",
+        "img-src": "'self' data: blob:",
         "font-src": "'self' data:",
         "worker-src": "'self' blob:",
-        "connect-src": "'self' ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173 http://localhost:8000 ws://localhost:8000 https://api.aerotunnel.app wss://api.aerotunnel.app"
+        "connect-src": "'self' ipc: http://ipc.localhost https://api.aerotunnel.example wss://api.aerotunnel.example",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'"
+      },
+      "devCsp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'wasm-unsafe-eval' 'unsafe-inline'",
+        "style-src": "'self' 'unsafe-inline'",
+        "style-src-attr": "'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "worker-src": "'self' blob:",
+        "connect-src": "'self' ipc: http://ipc.localhost http://localhost:5173 ws://localhost:5173 http://127.0.0.1:5173 ws://127.0.0.1:5173 http://localhost:8000 ws://localhost:8000",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'"
       }
     }
   },
@@ -38,8 +57,11 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/icon.png",
+      "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true,
+    "shortDescription": "Віртуальна аеродинамічна труба"
   },
   "plugins": {
     "deep-link": {
@@ -47,6 +69,15 @@
         "schemes": [
           "aerotunnel"
         ]
+      }
+    },
+    "updater": {
+      "pubkey": "REPLACE_WITH_PUBLIC_KEY_FROM_pnpm_tauri_signer_generate",
+      "endpoints": [
+        "https://github.com/Folldix/threeOairlanes/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
