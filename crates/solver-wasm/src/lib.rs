@@ -72,7 +72,7 @@ struct JsConfig {
     u_inlet: Option<f32>,
     angle_of_attack_deg: Option<f32>,
     sideslip_deg: Option<f32>,
-    /// "freeSlip" (типово) | "noSlip" | "periodic"
+    /// "freeSlip" (типово) | "noSlip" | "periodic" | "freestream"
     wall_boundary: Option<String>,
     char_length_cells: Option<f32>,
     ref_area_cells: Option<f32>,
@@ -233,6 +233,7 @@ impl Solver {
             None | Some("freeSlip") => WallBoundary::FreeSlip,
             Some("noSlip") => WallBoundary::NoSlip,
             Some("periodic") => WallBoundary::Periodic,
+            Some("freestream") => WallBoundary::Freestream,
             Some(o) => return Err(js_err("Config", format!("wallBoundary: {o}"))),
         };
         cfg.slice_format = match c.slice_format.as_deref() {

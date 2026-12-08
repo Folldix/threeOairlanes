@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use aerotunnel_geometry::{
-    GridSpec, PlaceSpec, TriMesh, analyze, place_in_grid, rotate_model_for_angles, voxelize,
+    GridSpec, PlaceSpec, TriMesh, analyze_angles, place_in_grid, voxelize,
 };
 use aerotunnel_solver_core::{
     Config3D, GpuContext, Simulation3D, SliceAxis, SliceField, SliceRequest, SolverError,
@@ -219,8 +219,8 @@ fn build_config(
             }
             let mut m = (**mesh).clone();
             let g = |e: aerotunnel_geometry::GeometryError| invalid(e.to_string());
-            rotate_model_for_angles(&mut m, dto.angle_of_attack_deg, dto.sideslip_deg, None)
-                .map_err(g)?;
+            // Кути α/β реалізуються лише обертанням вектора входу (як у WASM),
+            // модель не обертаємо, інакше кут застосовується двічі.
             let scale = place_in_grid(
                 &mut m,
                 &PlaceSpec {
@@ -230,7 +230,7 @@ fn build_config(
             )
             .map_err(g)?;
             placement_scale = Some(scale);
-            let info = analyze(&m, [1.0, 0.0, 0.0]).map_err(g)?;
+            let info = analyze_angles(&m, dto.angle_of_attack_deg, dto.sideslip_deg).map_err(g)?;
             let spec = GridSpec::unit(dto.nx as usize, dto.ny as usize, dto.nz as usize);
             let grid = voxelize(&m, &spec).map_err(g)?;
             (grid.into_data(), p.length_cells, info.frontal_area)
