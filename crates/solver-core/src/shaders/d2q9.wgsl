@@ -255,3 +255,31 @@ fn velocity_slice(@builtin(global_invocation_id) gid: vec3<u32>) {
     slice_out[2u * o] = sx;
     slice_out[2u * o + 1u] = sy;
 }
+
+// ------------------------------------------------------------ маса (діагностика)
+// partials[wg] = (sum rho по рідких комірках, кількість рідких комірок, 0, 0);
+// далі зводиться force_final. Лише для тестів збереження маси.
+@compute @workgroup_size(64)
+fn mass_partials(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+    @builtin(workgroup_id) wid: vec3<u32>,
+) {
+    let id = linear_id(gid);
+    let n = p.n_cells;
+    var acc = vec4<f32>(0.0);
+    if (id < n && mask[id] == 0u) {
+        var rho = 0.0;
+        for (var i = 0u; i < 9u; i++) { rho += f_in[i * n + id]; }
+        acc = vec4<f32>(rho, 1.0, 0.0, 0.0);
+    }
+    sh[lid] = acc;
+    workgroupBarrier();
+    for (var s = 32u; s > 0u; s = s >> 1u) {
+        if (lid < s) { sh[lid] = sh[lid] + sh[lid + s]; }
+        workgroupBarrier();
+    }
+    if (lid == 0u) {
+        partials[wid.x + wid.y * 65535u] = sh[0];
+    }
+}

@@ -122,11 +122,14 @@ pub struct Simulation {
     p_force: wgpu::ComputePipeline,
     p_final: wgpu::ComputePipeline,
     p_slice: wgpu::ComputePipeline,
+    p_mass: wgpu::ComputePipeline,
     bg_step: [wgpu::BindGroup; 2],
     bg_init: [wgpu::BindGroup; 2],
     bg_force: [wgpu::BindGroup; 2],
     bg_final: wgpu::BindGroup,
     bg_slice: [wgpu::BindGroup; 2],
+    bg_mass: [wgpu::BindGroup; 2],
+    mass_staging: wgpu::Buffer,
     /// Індекс буфера, що містить поточний стан.
     cur: usize,
     step_count: u64,
@@ -248,6 +251,7 @@ impl Simulation {
         let slice_buf = storage("slice", slice_bytes, wgpu::BufferUsages::COPY_SRC);
         let stats_staging = staging("stats_staging", 16);
         let slice_staging = staging("slice_staging", slice_bytes);
+        let mass_staging = staging("mass_staging", 16);
 
         let mask_u32: Vec<u32> = config
             .obstacle_mask
@@ -276,6 +280,7 @@ impl Simulation {
         let p_force = pipe("force_partials");
         let p_final = pipe("force_final");
         let p_slice = pipe("velocity_slice");
+        let p_mass = pipe("mass_partials");
 
         let bg = |pl: &wgpu::ComputePipeline, entries: &[wgpu::BindGroupEntry<'_>]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -332,6 +337,18 @@ impl Simulation {
             )
         });
 
+        let bg_mass = [0usize, 1].map(|k| {
+            bg(
+                &p_mass,
+                &[
+                    buf_entry(0, &params_buf),
+                    buf_entry(1, &bufs[k]),
+                    buf_entry(3, &mask_buf),
+                    buf_entry(4, &partials),
+                ],
+            )
+        });
+
         if let Some(e) = val_scope.pop().await {
             return Err(SolverError::Gpu(e.to_string()));
         }
@@ -356,11 +373,14 @@ impl Simulation {
             p_force,
             p_final,
             p_slice,
+            p_mass,
             bg_step,
             bg_init,
             bg_force,
             bg_final,
             bg_slice,
+            bg_mass,
+            mass_staging,
             cur: 0,
             step_count: 0,
             generation: 0,
@@ -644,5 +664,60 @@ impl Simulation {
         self.slice_staging.unmap();
         self.check_alive()?;
         Ok(out)
+    }
+
+    /// Діагностика: сумарна маса `sum(rho)` по рідких комірках та їх кількість
+    /// `(mass, fluid_cells)`. Редукція виконується на GPU; на CPU повертаються
+    /// лише два скаляри. Призначено для тестів збереження маси.
+    pub async fn read_total_mass(&mut self) -> Result<(f64, u64)> {
+        self.check_alive()?;
+        let (gx, gy) = groups_xy(self.n_groups);
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("mass"),
+            });
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.p_mass);
+            pass.set_bind_group(0, &self.bg_mass[self.cur], &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.p_final);
+            pass.set_bind_group(0, &self.bg_final, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&self.stats_buf, 0, &self.mass_staging, 0, 16);
+        self.queue.submit([enc.finish()]);
+
+        let slot = Arc::new(MapSlot::default());
+        let s2 = slot.clone();
+        self.mass_staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                s2.complete(r.map_err(|e| e.to_string()));
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        MapWait(slot).await.map_err(SolverError::Readback)?;
+        let vals: [f32; 2] = {
+            let view = self
+                .mass_staging
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| SolverError::Readback(e.to_string()))?;
+            let mut v = [0f32; 2];
+            for (dst, src) in v.iter_mut().zip(view.chunks_exact(4)) {
+                *dst = f32::from_le_bytes([src[0], src[1], src[2], src[3]]);
+            }
+            v
+        };
+        self.mass_staging.unmap();
+        self.check_alive()?;
+        Ok((f64::from(vals[0]), vals[1] as u64))
     }
 }
