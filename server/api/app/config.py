@@ -40,5 +40,12 @@ class Settings:
     max_stl_triangles: int = int(os.getenv("MAX_STL_TRIANGLES", "2000000"))
     max_active_runs_per_user: int = int(os.getenv("MAX_ACTIVE_RUNS_PER_USER", "1"))
 
+    # Orphan-run reaper: an active run whose `updated_at` heartbeat (worker writes it every <= 30 s) is older than
+    # this is considered dead. At worker startup a shorter grace is used.
+    reaper_stale_minutes: float = float(os.getenv("REAPER_STALE_MINUTES", "10"))
+    reaper_startup_stale_seconds: float = float(os.getenv("REAPER_STARTUP_STALE_SECONDS", "120"))
+    reaper_interval_s: int = int(os.getenv("REAPER_INTERVAL_S", "60"))
+    purge_interval_s: int = int(os.getenv("PURGE_INTERVAL_S", str(6 * 3600)))
+
 
 settings = Settings()

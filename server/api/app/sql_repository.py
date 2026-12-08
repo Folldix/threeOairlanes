@@ -7,14 +7,16 @@ JSON payload do not need DDL). Tested against SQLite; targets PostgreSQL in prod
 """
 from __future__ import annotations
 
-from typing import Callable, TypeVar
+import threading
+from contextlib import nullcontext
+from typing import Callable, Iterable, TypeVar
 from uuid import UUID
 
-from sqlalchemy import JSON, String, create_engine, func, select
+from sqlalchemy import JSON, String, create_engine, func, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from .models import ACTIVE_STATUSES, Case, Geometry, Project, Result, Run
+from .models import ACTIVE_STATUSES, Case, Geometry, Project, Result, Run, RunStatus
 
 
 class Base(DeclarativeBase):
@@ -59,6 +61,7 @@ class SqlRepository:
             kwargs = dict(connect_args={"check_same_thread": False}, poolclass=StaticPool)
         self.engine = create_engine(url, pool_pre_ping=True, **kwargs)
         self._Session = sessionmaker(self.engine, expire_on_commit=False)
+        self._local_lock = threading.Lock()  # SQLite/dev only; PostgreSQL uses a per-user advisory lock
         if create_tables:
             Base.metadata.create_all(self.engine)
 
@@ -121,6 +124,26 @@ class SqlRepository:
                 RunRow.user_id == user_id, RunRow.status.in_([x.value for x in ACTIVE_STATUSES])
             )
             return int(s.scalar(q) or 0)
+
+    def add_run_if_under_limit(self, r: Run, limit: int) -> Run | None:
+        """Atomic 'count active + insert'. PostgreSQL: transaction-scoped advisory lock keyed by the user, so
+        concurrent API processes/threads serialise per user. Other dialects (SQLite in tests): process-wide lock."""
+        is_pg = self.engine.dialect.name == "postgresql"
+        with (nullcontext() if is_pg else self._local_lock), self._Session.begin() as s:
+            if is_pg:
+                s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:u, 0))"), {"u": r.user_id})
+            q = select(func.count()).select_from(RunRow).where(
+                RunRow.user_id == r.user_id, RunRow.status.in_([x.value for x in ACTIVE_STATUSES])
+            )
+            if int(s.scalar(q) or 0) >= limit:
+                return None
+            s.add(RunRow(id=str(r.id), data=r.model_dump(mode="json"), user_id=r.user_id, status=r.status.value))
+        return r
+
+    def list_runs_by_status(self, statuses: Iterable[RunStatus]) -> list[Run]:
+        with self._Session() as s:
+            rows = s.scalars(select(RunRow).where(RunRow.status.in_([x.value for x in statuses])))
+            return [Run.model_validate(r.data) for r in rows]
 
     # ---- results
     def get_result(self, run_id: UUID) -> Result | None:

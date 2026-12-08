@@ -7,6 +7,15 @@ boundaryField
 {
     inlet   { type fixedValue; value uniform {{ flow.omega|num }}; }
     outlet  { type inletOutlet; inletValue uniform {{ flow.omega|num }}; value uniform {{ flow.omega|num }}; }
-    "(ymin|ymax|zmin|zmax)" { type zeroGradient; }
+{% if flow.free_y %}
+    "(ymin|ymax)" { type inletOutlet; inletValue uniform {{ flow.omega|num }}; value uniform {{ flow.omega|num }}; }
+{% else %}
+    "(ymin|ymax)" { type zeroGradient; }
+{% endif %}
+{% if flow.free_z %}
+    "(zmin|zmax)" { type inletOutlet; inletValue uniform {{ flow.omega|num }}; value uniform {{ flow.omega|num }}; }
+{% else %}
+    "(zmin|zmax)" { type zeroGradient; }
+{% endif %}
     "model.*" { type omegaWallFunction; value uniform {{ flow.omega|num }}; }
 }

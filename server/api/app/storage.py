@@ -1,7 +1,9 @@
 """Object storage (MinIO / S3) abstraction. Files only travel via signed URLs."""
 from __future__ import annotations
 
-from typing import Protocol
+import io
+from datetime import datetime, timedelta, timezone
+from typing import BinaryIO, Iterator, Protocol
 
 from .config import Settings, settings
 
@@ -13,15 +15,31 @@ class Storage(Protocol):
     def get_bytes(self, key: str, *, max_bytes: int | None = None) -> bytes: ...
     def put_bytes(self, key: str, data: bytes, *, content_type: str = "application/octet-stream") -> None: ...
     def delete(self, key: str) -> None: ...
+    def open_stream(self, key: str) -> BinaryIO: ...  # sequential reader; caller closes
+    def copy(self, src: str, dst: str) -> None: ...  # server-side, atomic snapshot of src
+    def list_objects(self, prefix: str = "") -> Iterator[tuple[str, datetime]]: ...  # (key, last_modified UTC)
 
 
 # ---- key layout (single place so API and worker agree) ----
-def geometry_key(geometry_id) -> str:
-    return f"geometries/{geometry_id}/source.stl"
+def geometry_upload_key(geometry_id) -> str:
+    """Target of the presigned PUT. Mutable by the client until `complete`, so NEVER read it after that."""
+    return f"geometries/{geometry_id}/upload.stl"
+
+
+def geometry_staging_key(geometry_id) -> str:
+    return f"geometries/{geometry_id}/staging.stl"
+
+
+def geometry_key(geometry_id, sha256: str) -> str:
+    """Immutable content-addressed object (no presigned PUT is ever issued for it)."""
+    return f"geometries/{geometry_id}/{sha256}.stl"
 
 
 def run_key(run_id, *parts: str) -> str:
     return "/".join(["runs", str(run_id), *parts])
+
+
+LIFECYCLE_RULE_ID = "expire-artifacts"
 
 
 class S3Storage:
@@ -52,12 +70,41 @@ class S3Storage:
         self._internal.put_bucket_lifecycle_configuration(
             Bucket=self._bucket,
             LifecycleConfiguration={"Rules": [{
-                "ID": "expire-artifacts",
+                "ID": LIFECYCLE_RULE_ID,
                 "Status": "Enabled",
                 "Filter": {"Prefix": ""},
                 "Expiration": {"Days": self._cfg.retention_days},
             }]},
         )
+        if self.lifecycle_days() != self._cfg.retention_days:  # read back: a silently ignored rule would keep data forever
+            raise RuntimeError("bucket lifecycle rule was not applied")
+
+    def lifecycle_days(self) -> int | None:
+        """Expiry (days) of the retention rule currently set on the bucket, None if absent."""
+        from botocore.exceptions import ClientError
+
+        try:
+            rules = self._internal.get_bucket_lifecycle_configuration(Bucket=self._bucket).get("Rules", [])
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchLifecycleConfiguration", "NoSuchBucket"):
+                return None
+            raise
+        for r in rules:
+            if r.get("ID") == LIFECYCLE_RULE_ID and r.get("Status") == "Enabled":
+                return int(r.get("Expiration", {}).get("Days", 0)) or None
+        return None
+
+    def open_stream(self, key):
+        return self._internal.get_object(Bucket=self._bucket, Key=key)["Body"]
+
+    def copy(self, src, dst):
+        self._internal.copy_object(Bucket=self._bucket, Key=dst, CopySource={"Bucket": self._bucket, "Key": src})
+
+    def list_objects(self, prefix=""):
+        pager = self._internal.get_paginator("list_objects_v2")
+        for page in pager.paginate(Bucket=self._bucket, Prefix=prefix):
+            for o in page.get("Contents", []):
+                yield o["Key"], o["LastModified"]
 
     def presign_put(self, key, *, content_type="application/octet-stream", expires=None):
         return self._public.generate_presigned_url(
@@ -101,6 +148,7 @@ class MemoryStorage:
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
+        self.modified: dict[str, datetime] = {}
 
     def presign_put(self, key, *, content_type="application/octet-stream", expires=None):
         return f"http://storage.test/{key}?X-Amz-Signature=put&X-Amz-Expires={expires or 3600}"
@@ -119,6 +167,28 @@ class MemoryStorage:
 
     def put_bytes(self, key, data, *, content_type="application/octet-stream"):
         self.objects[key] = bytes(data)
+        self.modified[key] = datetime.now(timezone.utc)
 
     def delete(self, key):
         self.objects.pop(key, None)
+        self.modified.pop(key, None)
+
+    def open_stream(self, key):
+        return io.BytesIO(self.objects[key])
+
+    def copy(self, src, dst):
+        self.put_bytes(dst, self.objects[src])
+
+    def list_objects(self, prefix=""):
+        for k in list(self.objects):
+            if k.startswith(prefix):
+                yield k, self.modified.get(k, datetime.now(timezone.utc))
+
+
+def purge_expired(storage: Storage, retention_days: int, *, now: datetime | None = None) -> int:
+    """Fallback for the bucket lifecycle rule: delete objects older than `retention_days`. Returns the count."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=retention_days)
+    stale = [k for k, mtime in storage.list_objects("") if mtime < cutoff]
+    for k in stale:
+        storage.delete(k)
+    return len(stale)

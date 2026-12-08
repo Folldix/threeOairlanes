@@ -31,7 +31,8 @@ functions
         CofR            {{ force.cofr|vec }};
         dragDir         {{ force.drag_dir|vec }};
         liftDir         {{ force.lift_dir|vec }};
-        pitchAxis       (0 0 1);
+        // OpenFOAM v2406 builds the local system (e1, e2, e3) = (dragDir, liftDir x dragDir, liftDir); the
+        // side axis e2 = l x d is the OPPOSITE of the client's s = d x l, so the worker negates Cs (forces.py).
         magUInf         {{ flow.mag_u|num }};
         lRef            {{ force.l_ref|num }};
         Aref            {{ force.a_ref|num }};

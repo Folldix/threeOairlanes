@@ -1,10 +1,11 @@
 """Repository abstraction. InMemoryRepository (tests/dev) and SqlRepository (PostgreSQL, see sql_repository.py)."""
 from __future__ import annotations
 
-from typing import Protocol
+import threading
+from typing import Iterable, Protocol
 from uuid import UUID
 
-from .models import ACTIVE_STATUSES, Case, Geometry, Project, Result, Run
+from .models import ACTIVE_STATUSES, Case, Geometry, Project, Result, Run, RunStatus
 
 
 class Repository(Protocol):
@@ -18,6 +19,8 @@ class Repository(Protocol):
     def get_run(self, id: UUID) -> Run | None: ...
     def save_run(self, r: Run) -> Run: ...
     def count_active_runs(self, user_id: str) -> int: ...
+    def add_run_if_under_limit(self, r: Run, limit: int) -> Run | None: ...  # atomic check + insert; None if the limit is reached
+    def list_runs_by_status(self, statuses: Iterable[RunStatus]) -> list[Run]: ...
     def get_result(self, run_id: UUID) -> Result | None: ...
     def save_result(self, r: Result) -> Result: ...
     def add_geometry(self, g: Geometry) -> Geometry: ...
@@ -32,6 +35,7 @@ class InMemoryRepository:
         self._runs: dict[UUID, Run] = {}
         self._results: dict[UUID, Result] = {}
         self._geometries: dict[UUID, Geometry] = {}
+        self._lock = threading.Lock()
 
     def add_project(self, p: Project) -> Project:
         self._projects[p.id] = p
@@ -73,6 +77,16 @@ class InMemoryRepository:
 
     def count_active_runs(self, user_id: str) -> int:
         return sum(1 for r in self._runs.values() if r.user_id == user_id and r.status in ACTIVE_STATUSES)
+
+    def add_run_if_under_limit(self, r: Run, limit: int) -> Run | None:
+        with self._lock:
+            if self.count_active_runs(r.user_id) >= limit:
+                return None
+            return self.add_run(r)
+
+    def list_runs_by_status(self, statuses: Iterable[RunStatus]) -> list[Run]:
+        wanted = set(statuses)
+        return [r for r in self._runs.values() if r.status in wanted]
 
     def add_geometry(self, g: Geometry) -> Geometry:
         self._geometries[g.id] = g

@@ -14,6 +14,8 @@ class WorkerSettings:
     run_timeout_s: int = int(os.getenv("RUN_TIMEOUT_S", str(30 * 60)))  # whole pipeline, incl. all containers
     max_base_cells: int = int(os.getenv("MAX_BASE_CELLS", "20000000"))
     slice_max_resolution: int = int(os.getenv("SLICE_MAX_RESOLUTION", "512"))
+    max_triangles: int = int(os.getenv("MAX_STL_TRIANGLES", "2000000"))
+    heartbeat_interval_s: float = float(os.getenv("HEARTBEAT_INTERVAL_S", "20"))
     max_stl_bytes: int = int(os.getenv("MAX_STL_BYTES", str(100 * 1024 * 1024)))
 
 

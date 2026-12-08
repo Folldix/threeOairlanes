@@ -107,6 +107,9 @@ class Geometry(GeometryCreate):
     # Signed MinIO (S3) GET URLs (short-lived, regenerated on every read); never raw bytes.
     source_url: str | None = None
     glb_url: str | None = None
+    # SHA-256 (hex) of the validated STL bytes, set by `complete`. The immutable object lives at
+    # geometries/{id}/{sha256}.stl; runs bind this hash and the worker re-verifies it before use.
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     created_at: datetime = Field(default_factory=_now)
 
 
@@ -168,9 +171,13 @@ class FlowSpec(_Base):
     inlet_velocity: PositiveFloat  # U, m/s
     kinematic_viscosity: PositiveFloat = 1.516e-5  # nu, m^2/s (air, 20 C)
     density: PositiveFloat = 1.204  # rho, kg/m^3
-    # Wind-axes orientation of the freestream relative to the body (OpenFOAM pipeline).
-    # Body frame: x streamwise, y "up" (lift), z span. Positive alpha tilts the freestream
-    # towards -y (nose-up body). Sideslip must be 0 in 2D mode.
+    # Wind-axes orientation of the freestream relative to the body (OpenFOAM pipeline). SAME convention as the
+    # client (crates/geometry transform.rs). Body frame: x streamwise, y up, z span. With a = alpha, b = beta:
+    #   flow direction d = (cos a cos b, sin a, -cos a sin b);  Cd = F.d
+    #   lift direction l = normalize(y - (y.d) d) (perpendicular to d, in the (d, y) plane, +y side);  Cl = F.l
+    #   side direction s = d x l (= +z at 0 deg);  Cs = F.s
+    # alpha > 0: the flow comes from below (+y component), so lift is positive along +y.
+    # beta > 0: the wind comes from +z (the flow has a -z component). Sideslip must be 0 in 2D mode.
     angle_of_attack_deg: float = Field(default=0.0, ge=-90, le=90, allow_inf_nan=False)
     sideslip_deg: float = Field(default=0.0, ge=-90, le=90, allow_inf_nan=False)
     turbulence_intensity: float = Field(default=0.01, gt=0, le=0.2)  # I = u'/U at the inlet (k-omega SST)
@@ -231,6 +238,7 @@ class Run(_Base):
     error: str | None = None
     log_key: str | None = None  # MinIO object key of the saved run log (kept also for failed/cancelled runs)
     log_url: str | None = None  # signed GET URL of the log, filled on read
+    geometry_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")  # hash of the mesh bound at enqueue time (None for primitives)
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 

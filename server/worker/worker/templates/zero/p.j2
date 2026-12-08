@@ -7,6 +7,15 @@ boundaryField
 {
     inlet   { type zeroGradient; }
     outlet  { type fixedValue; value uniform 0; }
-    "(ymin|ymax|zmin|zmax)" { type zeroGradient; }
+{% if flow.free_y %}
+    "(ymin|ymax)" { type freestreamPressure; freestreamValue uniform 0; }
+{% else %}
+    "(ymin|ymax)" { type zeroGradient; }
+{% endif %}
+{% if flow.free_z %}
+    "(zmin|zmax)" { type freestreamPressure; freestreamValue uniform 0; }
+{% else %}
+    "(zmin|zmax)" { type zeroGradient; }
+{% endif %}
     "model.*" { type zeroGradient; }
 }

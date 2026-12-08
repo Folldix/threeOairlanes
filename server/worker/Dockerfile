@@ -3,6 +3,7 @@
 # The worker itself needs NO OpenFOAM/ParaView: it starts them as sibling containers via the Docker socket.
 FROM python:3.12-slim
 WORKDIR /srv
+ENV PYTHONPATH=/srv PYTHONUNBUFFERED=1
 COPY worker/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY api/app ./app

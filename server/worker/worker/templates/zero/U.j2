@@ -7,6 +7,16 @@ boundaryField
 {
     inlet   { type fixedValue; value uniform {{ flow.u|vec }}; }
     outlet  { type inletOutlet; inletValue uniform (0 0 0); value uniform {{ flow.u|vec }}; }
-    "(ymin|ymax|zmin|zmax)" { type slip; }
+{% if flow.free_y %}
+    // Angle of attack: slip walls would block the vertical freestream component, so the side walls are open boundaries.
+    "(ymin|ymax)" { type freestreamVelocity; freestreamValue uniform {{ flow.u|vec }}; value uniform {{ flow.u|vec }}; }
+{% else %}
+    "(ymin|ymax)" { type slip; }
+{% endif %}
+{% if flow.free_z %}
+    "(zmin|zmax)" { type freestreamVelocity; freestreamValue uniform {{ flow.u|vec }}; value uniform {{ flow.u|vec }}; }
+{% else %}
+    "(zmin|zmax)" { type slip; }
+{% endif %}
     "model.*" { type noSlip; }
 }

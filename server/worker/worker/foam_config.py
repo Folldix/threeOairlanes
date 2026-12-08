@@ -19,7 +19,7 @@ CASE_FILES = {
     "system/controlDict": "system/controlDict.j2",
     "system/fvSchemes": "system/fvSchemes.j2",
     "system/fvSolution": "system/fvSolution.j2",
-    "constant/momentumTransport": "constant/momentumTransport.j2",
+    "constant/turbulenceProperties": "constant/turbulenceProperties.j2",  # ESI v2406 name (openfoam.org: momentumTransport)
     "constant/transportProperties": "constant/transportProperties.j2",
     "0.orig/U": "zero/U.j2",
     "0.orig/p": "zero/p.j2",
@@ -76,6 +76,7 @@ class FoamCase:
     body: Body | None = None
     drag_dir: Vec = (1, 0, 0)
     lift_dir: Vec = (0, 1, 0)
+    side_dir: Vec = (0, 0, 1)
 
 
 def domain_of(case: Case) -> Domain:
@@ -84,20 +85,25 @@ def domain_of(case: Case) -> Domain:
     return Domain(-0.3 * d.size_x, 0.7 * d.size_x, -d.size_y / 2, d.size_y / 2, -d.size_z / 2, d.size_z / 2, d.nx, d.ny, d.nz)
 
 
-def flow_directions(alpha_deg: float, beta_deg: float) -> tuple[Vec, Vec]:
-    """(dragDir, liftDir) for freestream angles. Body frame: x streamwise, y up. See FlowSpec docs."""
+def flow_directions(alpha_deg: float, beta_deg: float) -> tuple[Vec, Vec, Vec]:
+    """(dragDir, liftDir, sideDir) of the wind axes. SAME convention as the client
+    (crates/geometry/src/transform.rs: flow_direction / lift_direction / side_direction).
+
+    Body frame: x streamwise, y up, z span. With a = alpha, b = beta (radians):
+        d = (cos a cos b, sin a, -cos a sin b)     freestream direction (inlet U = |U| d)
+        l = normalize(y - (y.d) d)                 lift: perpendicular to d, in the (d, y) plane, +y side
+        s = d x l                                  side force (= +z at a = b = 0)
+    alpha > 0: the flow comes from below (+y component, positive lift along +y);
+    beta > 0: the wind comes from +z (the flow has a -z component).
+    Degenerate d || y (|alpha| = 90): l = -x, like the client.
+    """
     a, b = math.radians(alpha_deg), math.radians(beta_deg)
-    d = (math.cos(a) * math.cos(b), -math.sin(a) * math.cos(b), math.sin(b))
-
-    def orth(up: Vec) -> Vec | None:
-        dot = sum(u * c for u, c in zip(up, d))
-        v = tuple(u - dot * c for u, c in zip(up, d))
-        n = math.sqrt(sum(c * c for c in v))
-        return tuple(c / n for c in v) if n > 1e-9 else None  # type: ignore[return-value]
-
-    lift = orth((0.0, 1.0, 0.0)) or orth((1.0, 0.0, 0.0))
-    assert lift is not None
-    return d, lift  # type: ignore[return-value]
+    d = (math.cos(a) * math.cos(b), math.sin(a), -math.cos(a) * math.sin(b))
+    l = (-d[1] * d[0], 1.0 - d[1] * d[1], -d[1] * d[2])
+    n = math.sqrt(sum(c * c for c in l))
+    lift: Vec = (l[0] / n, l[1] / n, l[2] / n) if n >= 1e-6 else (-1.0, 0.0, 0.0)
+    side: Vec = (d[1] * lift[2] - d[2] * lift[1], d[2] * lift[0] - d[0] * lift[2], d[0] * lift[1] - d[1] * lift[0])
+    return d, lift, side
 
 
 def body_for(case: Case, stl_bbox: tuple[Vec, Vec] | None, dom: Domain) -> Body:
@@ -140,7 +146,7 @@ def render_case(case: Case, body: Body | None = None, stl_bbox: tuple[Vec, Vec] 
         raise CaseConfigError("base mesh exceeds 20M cells")
     body = body or body_for(case, stl_bbox, dom)
     check_body_fits(body, dom)
-    drag, lift = flow_directions(case.flow.angle_of_attack_deg, case.flow.sideslip_deg)
+    drag, lift, side = flow_directions(case.flow.angle_of_attack_deg, case.flow.sideslip_deg)
     U = case.flow.inlet_velocity
     nu = case.flow.kinematic_viscosity
     k = 1.5 * (case.flow.turbulence_intensity * U) ** 2
@@ -157,11 +163,11 @@ def render_case(case: Case, body: Body | None = None, stl_bbox: tuple[Vec, Vec] 
     ctx = dict(
         d=dom, b=body, level=level, location=location, wake={"min": wake_min, "max": wake_max},
         end_time=case.solver.max_steps, force_interval=case.solver.force_read_interval,
-        flow=dict(mag_u=U, u=tuple(U * c for c in drag), nu=nu, k=k, omega=omega, nut=nut),
-        force=dict(cofr=body.center, drag_dir=drag, lift_dir=lift, l_ref=case.reference.length, a_ref=case.reference.area),
+        flow=dict(mag_u=U, free_y=abs(drag[1]) > 1e-9, free_z=abs(drag[2]) > 1e-9, u=tuple(U * c for c in drag), nu=nu, k=k, omega=omega, nut=nut),
+        force=dict(cofr=body.center, drag_dir=drag, lift_dir=lift, side_dir=side, l_ref=case.reference.length, a_ref=case.reference.area),
     )
     env = _env()
     files = {out: env.get_template(tpl).render(**ctx) for out, tpl in CASE_FILES.items()}
     if body.kind != "mesh":
         files.pop("system/surfaceFeatureExtractDict")
-    return FoamCase(files=files, domain=dom, body=body, drag_dir=drag, lift_dir=lift)
+    return FoamCase(files=files, domain=dom, body=body, drag_dir=drag, lift_dir=lift, side_dir=side)

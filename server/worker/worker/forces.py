@@ -33,6 +33,9 @@ def parse_force_coeffs(text: str) -> list[dict[str, float]]:
         for src, dst in _WANTED.items():
             if src in vals and math.isfinite(vals[src]):
                 row[dst] = vals[src]
+        if "cs" in row:
+            # OpenFOAM's side axis is e2 = l x d; the client/API convention is s = d x l (= +z at 0 deg) -> flip.
+            row["cs"] = -row["cs"] + 0.0
         if "cd" in row and "cl" in row:
             rows.append(row)
     return rows

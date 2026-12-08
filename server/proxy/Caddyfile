@@ -1,0 +1,39 @@
+# Single public entrypoint (published on 127.0.0.1:${PROXY_PORT:-8080}); put a TLS-terminating proxy in front for a remote deploy
+# (or replace ":80" with your domain and Caddy will obtain certificates itself).
+#   /api/*, /ws/*      -> FastAPI (REST + WebSocket)
+#   /<bucket>/*        -> MinIO S3 API (presigned PUT/GET; Host header is preserved, which SigV4 requires)
+{
+	auto_https off
+	admin off
+}
+
+:80 {
+	encode zstd gzip
+
+	@api path /api/* /ws/*
+	handle @api {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy api:8000
+	}
+
+	@s3 path /{$MINIO_BUCKET:aerotunnel}/*
+	handle @s3 {
+		request_body {
+			max_size {$MAX_UPLOAD_BYTES:110MB}
+		}
+		reverse_proxy minio:9000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		respond "not found" 404
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		-Server
+	}
+}

@@ -10,6 +10,7 @@ Work directory layout (shared Docker volume, mounted at cfg.work_dir in worker a
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -74,6 +75,7 @@ class RunContext:
     tail: deque = field(default_factory=lambda: deque(maxlen=20))
     last_residuals: dict | None = None
     _last_emit: float = -1e9
+    _last_beat: float = -1e9
     _containers: list[str] = field(default_factory=list)
     _logf: object = None
 
@@ -124,6 +126,17 @@ class RunContext:
         if emit:
             self.publish()
 
+    def heartbeat(self) -> None:
+        """Persist `updated_at` at least every cfg.heartbeat_interval_s even when no progress event is due
+        (silent meshing stages). The orphan reaper fails runs whose heartbeat stopped."""
+        now = self.deps.clock()
+        if now - self._last_beat >= self.deps.cfg.heartbeat_interval_s:
+            self._last_beat = now
+            try:
+                self.update(force=True, emit=False)
+            except Exception as exc:  # a DB blip must not kill the solver run
+                log.warning("heartbeat failed: %s", exc)
+
     def publish(self, result: Result | None = None) -> None:
         ev = RunEvent(
             run_id=self.run.id, status=self.run.status, stage=self.run.stage, progress=self.run.progress, step=self.run.step,
@@ -145,12 +158,13 @@ def run_container(ctx: RunContext, *, stage: str, image: str, script: str, on_li
     cfg = ctx.deps.cfg
     ctx.check_cancel()
     spec = ContainerSpec(
-        name=f"aerotunnel-{ctx.run.id}-{stage}", image=image, script=script, workdir=ctx.container_dir,
+        name=f"aerotunnel-{ctx.run.id}-{stage}", run_id=str(ctx.run.id), image=image, script=script, workdir=ctx.container_dir,
         timeout_s=ctx.remaining(), cpus=cfg.container_cpus, memory=cfg.container_memory, user=cfg.container_user,
     )
     ctx._containers.append(spec.name)
 
     def handle(line: str) -> None:
+        ctx.heartbeat()
         ctx.log(stage, line)
         if on_line:
             on_line(line)
@@ -174,8 +188,15 @@ def step_prepare(ctx: RunContext) -> foam_config.FoamCase:
         geo = ctx.deps.repo.get_geometry(case.geometry.geometry_id)
         if geo is None or geo.status is not GeometryStatus.valid:
             raise PipelineError("Geometry is missing or not validated")
-        raw = ctx.deps.storage.get_bytes(geometry_key(geo.id), max_bytes=ctx.deps.cfg.max_stl_bytes)
-        tris, _ = parse_stl(raw)
+        expected = ctx.run.geometry_sha256
+        if not expected or geo.sha256 != expected:
+            raise PipelineError("Geometry hash is not bound to this run or the geometry changed since the run was queued")
+        raw = ctx.deps.storage.get_bytes(geometry_key(geo.id, expected), max_bytes=ctx.deps.cfg.max_stl_bytes)
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != expected:  # the stored object is not what the API validated: refuse to feed it to the solver
+            raise PipelineError(f"Geometry integrity check failed: SHA-256 {actual[:12]}... != expected {expected[:12]}...")
+        ctx.log("prepare", f"geometry sha256 verified: {expected}")
+        tris, _ = parse_stl(raw, max_triangles=ctx.deps.cfg.max_triangles)
         tris = tris.astype(np.float64) * case.geometry.scale
         lo, hi = tris.reshape(-1, 3).min(axis=0), tris.reshape(-1, 3).max(axis=0)
         center = (lo + hi) / 2

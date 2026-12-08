@@ -36,7 +36,7 @@ def test_render_cylinder_case_key_fields():
     assert re.search(r"endTime\s+300;", cd) and re.search(r"writeInterval\s+10;", cd) and re.search(r"magUInf\s+10;", cd)
     assert re.search(r"lRef\s+0.1;", cd) and re.search(r"Aref\s+0.01;", cd) and re.search(r"dragDir\s+\(1 0 0\);", cd) and re.search(r"liftDir\s+\(0 1 0\);", cd)
     assert 'patches         ("model.*");' in cd and "type            forceCoeffs;" in cd
-    assert "kOmegaSST" in fc.files["constant/momentumTransport"]
+    assert "kOmegaSST" in fc.files["constant/turbulenceProperties"]
     assert "uniform (10 0 0)" in fc.files["0.orig/U"] and "omegaWallFunction" in fc.files["0.orig/omega"]
     assert "kqRWallFunction" in fc.files["0.orig/k"] and "nutkWallFunction" in fc.files["0.orig/nut"]
     k = 1.5 * (0.01 * 10) ** 2
@@ -61,16 +61,16 @@ def test_render_sphere_and_angles():
     fc = foam_config.render_case(case)
     assert "searchableSphere" in fc.files["system/snappyHexMeshDict"]
     a = math.radians(10)
-    assert fc.drag_dir == pytest.approx((math.cos(a), -math.sin(a), 0))
-    assert fc.lift_dir == pytest.approx((math.sin(a), math.cos(a), 0))
+    assert fc.drag_dir == pytest.approx((math.cos(a), math.sin(a), 0))  # alpha > 0: flow from below (+y)
+    assert fc.lift_dir == pytest.approx((-math.sin(a), math.cos(a), 0))
     assert abs(sum(x * y for x, y in zip(fc.drag_dir, fc.lift_dir))) < 1e-12
-    assert f"uniform ({20 * math.cos(a):.10g} {-20 * math.sin(a):.10g} 0)" in fc.files["0.orig/U"]
+    assert f"uniform ({20 * math.cos(a):.10g} {20 * math.sin(a):.10g} 0)" in fc.files["0.orig/U"]
 
 
 def test_flow_directions_sideslip_and_degenerate():
-    d, l = foam_config.flow_directions(0, 15)
-    assert d == pytest.approx((math.cos(math.radians(15)), 0, math.sin(math.radians(15)))) and l == pytest.approx((0, 1, 0))
-    d, l = foam_config.flow_directions(90, 0)  # freestream along -y: lift falls back to x
+    d, l, _s = foam_config.flow_directions(0, 15)
+    assert d == pytest.approx((math.cos(math.radians(15)), 0, -math.sin(math.radians(15)))) and l == pytest.approx((0, 1, 0))  # beta > 0: wind from +z
+    d, l, _s = foam_config.flow_directions(90, 0)  # freestream along -y: lift falls back to x
     assert abs(sum(x * y for x, y in zip(d, l))) < 1e-9 and abs(math.hypot(*l) - 1) < 1e-9
 
 
@@ -185,14 +185,14 @@ def test_docker_runner_hardening_flags():
     client = _FakeDocker()
     r = DockerRunner(client=client)
     lines = []
-    spec = ContainerSpec(name="n", image="img:1", script="blockMesh", workdir="/work/x", timeout_s=60, cpus=2, memory="4g")
+    spec = ContainerSpec(name="n", run_id="rid", image="img:1", script="blockMesh", workdir="/work/x", timeout_s=60, cpus=2, memory="4g")
     res = r.run(spec, lines.append, lambda: False)
     assert res.ok and lines == ["line1", "line2"]
     kw = client.kwargs
     assert kw["network_mode"] == "none" and kw["nano_cpus"] == 2_000_000_000 and kw["mem_limit"] == "4g" and kw["memswap_limit"] == "4g"
     assert kw["cap_drop"] == ["ALL"] and "no-new-privileges" in kw["security_opt"] and kw["detach"] is True
     with pytest.raises(ValueError):
-        r.run(ContainerSpec(name="n", image="i", script="x", workdir="/w", timeout_s=1, network_mode="bridge"), lines.append, lambda: False)
+        r.run(ContainerSpec(name="n", run_id="r", image="i", script="x", workdir="/w", timeout_s=1, network_mode="bridge"), lines.append, lambda: False)
 
 
 def test_s3_presigned_urls_offline():

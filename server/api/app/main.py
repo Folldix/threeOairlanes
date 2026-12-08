@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
-import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
+from datetime import timedelta
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
@@ -17,12 +18,12 @@ from .models import (
     RunCreate, RunEvent, RunStatus, SliceLinks, SolverBackendKind,
 )
 from .queue import RunQueue
+from .reaper import reap_orphans
 from .repository import Repository
-from .storage import Storage, geometry_key
-from .stl import validate_stl
+from .storage import Storage, geometry_key, geometry_staging_key, geometry_upload_key
+from .stl import HashingReader, validate_stl_stream
 
 log = logging.getLogger("aerotunnel.api")
-_run_lock = threading.Lock()  # serialises the "1 active run per user" check + insert within a process
 
 
 def run_to_event(run: Run, result: Result | None = None) -> RunEvent:
@@ -54,12 +55,16 @@ def _links(res: Result, storage: Storage) -> Result:
 def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        try:  # best effort: bucket + 30-day lifecycle rule
+        try:  # best effort: bucket + 30-day lifecycle rule (verified by reading it back)
             st = get_storage()
             if hasattr(st, "ensure_bucket"):
-                st.ensure_bucket()
+                await run_in_threadpool(st.ensure_bucket)
         except Exception as exc:
             log.warning("Object storage not ready: %s", exc)
+        try:  # free the "1 active run" slot of runs whose worker died while the API was down
+            await run_in_threadpool(reap_orphans, get_repo(), get_bus(), stale_after=timedelta(seconds=settings.reaper_startup_stale_seconds))
+        except Exception as exc:
+            log.warning("Startup reaper failed: %s", exc)
         yield
 
     app = FastAPI(title="AeroTunnel API", version="0.2.0", lifespan=lifespan)
@@ -101,7 +106,7 @@ def create_app() -> FastAPI:
         if body.size_bytes > settings.max_stl_bytes:
             raise HTTPException(413, f"File too large: limit is {settings.max_stl_bytes} bytes")
         geo = repo.add_geometry(Geometry(**body.model_dump()))
-        url = storage.presign_put(geometry_key(geo.id), content_type="model/stl")
+        url = storage.presign_put(geometry_upload_key(geo.id), content_type="model/stl")
         return GeometryUpload(geometry=geo, upload_url=url, upload_headers={"Content-Type": "model/stl"},
                               expires_in=settings.signed_url_ttl)
 
@@ -112,31 +117,53 @@ def create_app() -> FastAPI:
         geo = repo.get_geometry(geometry_id)
         if geo is None:
             raise HTTPException(404, "Geometry not found")
-        key = geometry_key(geo.id)
-        size = storage.head_size(key)
+        up = geometry_upload_key(geo.id)
+        if geo.status is GeometryStatus.valid and geo.sha256:
+            # Idempotent: the content is frozen. Whatever is PUT to the (still signed) upload URL later is never read.
+            storage.delete(up)
+            return geo.model_copy(update={"source_url": storage.presign_get(geometry_key(geo.id, geo.sha256))})
+        size = storage.head_size(up)
         if size is None:
             raise HTTPException(409, "No file uploaded to the signed URL yet")
         if size > settings.max_stl_bytes:
-            storage.delete(key)
+            storage.delete(up)
             raise HTTPException(413, f"File too large: {size} > {settings.max_stl_bytes} bytes")
-        data = storage.get_bytes(key, max_bytes=settings.max_stl_bytes)
-        report = validate_stl(data, max_bytes=settings.max_stl_bytes, max_triangles=settings.max_stl_triangles)
-        geo = geo.model_copy(update={
-            "size_bytes": len(data), "validation": report,
-            "status": GeometryStatus.valid if report.ok else GeometryStatus.invalid,
-        })
-        repo.save_geometry(geo)
+        # 1) Snapshot: server-side copy to a key nobody can PUT to, then drop the client-writable one. Everything below
+        #    (validation, hash, final object) is derived from this snapshot, so it cannot change under us.
+        staging = geometry_staging_key(geo.id)
+        storage.copy(up, staging)
+        storage.delete(up)
+        snap_size = storage.head_size(staging) or 0
+        # 2) Single streaming pass: validation (bounded memory, early stop) + SHA-256.
+        try:
+            with closing(storage.open_stream(staging)) as fp:
+                reader = HashingReader(fp)
+                report = validate_stl_stream(reader, snap_size, max_bytes=settings.max_stl_bytes, max_triangles=settings.max_stl_triangles)
+                if report.ok:
+                    reader.drain()
+                    digest = reader.hexdigest()
+        except Exception:
+            storage.delete(staging)
+            raise
         if not report.ok:
+            storage.delete(staging)
+            repo.save_geometry(geo.model_copy(update={"size_bytes": snap_size, "validation": report, "status": GeometryStatus.invalid, "sha256": None}))
             raise HTTPException(422, detail=report.model_dump(mode="json"))
-        return geo.model_copy(update={"source_url": storage.presign_get(key)})
+        # 3) Immutable, content-addressed object.
+        final = geometry_key(geo.id, digest)
+        storage.copy(staging, final)
+        storage.delete(staging)
+        geo = geo.model_copy(update={"size_bytes": snap_size, "validation": report, "status": GeometryStatus.valid, "sha256": digest})
+        repo.save_geometry(geo)
+        return geo.model_copy(update={"source_url": storage.presign_get(final)})
 
     @app.get("/api/geometries/{geometry_id}", response_model=Geometry, operation_id="getGeometry", tags=["geometries"])
     def get_geometry(geometry_id: UUID, repo: Repository = Depends(get_repo), storage: Storage = Depends(get_storage)):
         geo = repo.get_geometry(geometry_id)
         if geo is None:
             raise HTTPException(404, "Geometry not found")
-        if geo.status is GeometryStatus.valid:
-            geo = geo.model_copy(update={"source_url": storage.presign_get(geometry_key(geo.id))})
+        if geo.status is GeometryStatus.valid and geo.sha256:
+            geo = geo.model_copy(update={"source_url": storage.presign_get(geometry_key(geo.id, geo.sha256))})
         return geo
 
     # ------------------------------------------------------------ cases
@@ -176,10 +203,17 @@ def create_app() -> FastAPI:
         backend = (body.backend if body else None) or c.solver.backend
         if backend is not SolverBackendKind.openfoam:
             raise HTTPException(422, "The server runs only the 'openfoam' backend; LBM runs execute on the client")
-        with _run_lock:
-            if repo.count_active_runs(user_id) >= settings.max_active_runs_per_user:
-                raise HTTPException(409, f"Active run limit reached ({settings.max_active_runs_per_user} per user)")
-            run = repo.add_run(Run(case_id=case_id, backend=backend, user_id=user_id))
+        sha: str | None = None
+        if isinstance(c.geometry, GeometryRef):
+            geo = repo.get_geometry(c.geometry.geometry_id)
+            if geo is None or geo.status is not GeometryStatus.valid or not geo.sha256:
+                raise HTTPException(422, "Geometry is missing or not validated")
+            sha = geo.sha256  # the worker refuses to run if the stored object no longer matches this hash
+        # Atomic in the repository (PostgreSQL advisory lock per user): no check-then-insert race across processes.
+        run = repo.add_run_if_under_limit(Run(case_id=case_id, backend=backend, user_id=user_id, geometry_sha256=sha),
+                                          settings.max_active_runs_per_user)
+        if run is None:
+            raise HTTPException(409, f"Active run limit reached ({settings.max_active_runs_per_user} per user)")
         if not queue.enqueue(str(run.id)):
             run = repo.save_run(run.model_copy(update={"status": RunStatus.failed, "error": "Task queue unavailable"}))
             raise HTTPException(503, "Task queue unavailable")
@@ -231,18 +265,21 @@ def create_app() -> FastAPI:
     @app.websocket("/ws/runs/{run_id}")
     async def ws_run(ws: WebSocket, run_id: UUID, repo: Repository = Depends(get_repo), bus: EventBus = Depends(get_bus)):
         await ws.accept()
-        if repo.get_run(run_id) is None:
+        if await run_in_threadpool(repo.get_run, run_id) is None:
             await ws.close(code=4404, reason="Run not found")
             return
 
-        def snapshot() -> tuple[dict, bool]:
+        def _snapshot() -> tuple[dict, bool]:
             run = repo.get_run(run_id)
             ev = run_to_event(run, repo.get_result(run_id)).model_dump(mode="json")
             return ev, run.status in TERMINAL_STATUSES
 
+        async def snapshot() -> tuple[dict, bool]:  # sync DB calls must not block the event loop
+            return await run_in_threadpool(_snapshot)
+
         try:
             stream = bus.subscribe(run_id, idle_timeout=5.0)  # subscribes on first iteration; the idle re-check closes the snapshot/subscribe gap
-            ev, done = snapshot()
+            ev, done = await snapshot()
             await ws.send_json(ev)
             last = ev
             if done:
@@ -250,7 +287,7 @@ def create_app() -> FastAPI:
                 return
             async for msg in stream:
                 if msg is None:  # idle: re-check DB in case an event was missed; send only if changed
-                    ev, done = snapshot()
+                    ev, done = await snapshot()
                     if ev != last:
                         await ws.send_json(ev)
                         last = ev

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from app.storage import geometry_key
+from app.storage import geometry_key, geometry_upload_key
 from app.stl import validate_stl
 
 from .conftest import CASE_BODY
@@ -24,10 +24,10 @@ def test_presigned_upload_and_complete_valid_cube(client, env):
     up = _create(client, p["id"], len(data))
     g = up["geometry"]
     assert up["upload_method"] == "PUT" and g["status"] == "pending_upload"
-    assert f"geometries/{g['id']}/source.stl" in up["upload_url"] and "X-Amz-Signature" in up["upload_url"]
+    assert f"geometries/{g['id']}/upload.stl" in up["upload_url"] and "X-Amz-Signature" in up["upload_url"]
     # not uploaded yet -> 409
     assert client.post(f"/api/geometries/{g['id']}/complete").status_code == 409
-    env.storage.put_bytes(geometry_key(g["id"]), data)  # simulates the browser PUT to the signed URL
+    env.storage.put_bytes(geometry_upload_key(g["id"]), data)  # simulates the browser PUT to the signed URL
     r = client.post(f"/api/geometries/{g['id']}/complete")
     assert r.status_code == 200, r.text
     body = r.json()
@@ -40,7 +40,7 @@ def test_open_mesh_is_422_and_blocks_case(client, env):
     p = _project(client)
     data = cube_stl(drop_last=True)
     g = _create(client, p["id"], len(data))["geometry"]
-    env.storage.put_bytes(geometry_key(g["id"]), data)
+    env.storage.put_bytes(geometry_upload_key(g["id"]), data)
     r = client.post(f"/api/geometries/{g['id']}/complete")
     assert r.status_code == 422
     det = r.json()["detail"]
@@ -54,7 +54,7 @@ def test_valid_geometry_usable_in_case(client, env):
     p = _project(client)
     data = cube_stl()
     g = _create(client, p["id"], len(data))["geometry"]
-    env.storage.put_bytes(geometry_key(g["id"]), data)
+    env.storage.put_bytes(geometry_upload_key(g["id"]), data)
     client.post(f"/api/geometries/{g['id']}/complete")
     case = dict(CASE_BODY, geometry={"kind": "mesh", "geometry_id": g["id"], "scale": 0.1})
     assert client.post(f"/api/projects/{p['id']}/cases", json=case).status_code == 201
@@ -67,7 +67,7 @@ def test_declared_and_actual_size_limits(client, env, monkeypatch):
     r = client.post("/api/geometries", json={"project_id": p["id"], "name": "big", "size_bytes": 5000})
     assert r.status_code == 413
     g = _create(client, p["id"], 500)["geometry"]
-    env.storage.put_bytes(geometry_key(g["id"]), b"x" * 5000)
+    env.storage.put_bytes(geometry_upload_key(g["id"]), b"x" * 5000)
     assert client.post(f"/api/geometries/{g['id']}/complete").status_code == 413
 
 

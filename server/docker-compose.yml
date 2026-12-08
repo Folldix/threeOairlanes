@@ -21,14 +21,16 @@ services:
       retries: 10
 
   minio:
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    # minio/minio is no longer published on Docker Hub (and quay.io/minio needs auth), so a digest-pinned
+    # community build is the default. Override with MINIO_IMAGE (e.g. your own registry mirror).
+    image: ${MINIO_IMAGE:-chainguard/minio@sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c}
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set in .env}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set in .env}
-    # S3 API: browsers PUT/GET presigned URLs here (S3_PUBLIC_ENDPOINT). Console is local-only.
-    # For a remote deployment put MinIO behind a TLS reverse proxy instead of publishing 9000.
-    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    # The S3 API is NOT published: browsers reach it through the Caddy proxy (S3_PUBLIC_ENDPOINT -> /<bucket>/*).
+    # Only the admin console is published, on loopback.
+    ports: ["127.0.0.1:9001:9001"]
     volumes: [miniodata:/data]
     networks: [internal, default]
 
@@ -38,15 +40,34 @@ services:
     environment:
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,tauri://localhost,http://tauri.localhost}
-      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
-    ports: ["8000:8000"]
-    networks: [internal, default]
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:8080}
+    # Not published: reachable only through the `proxy` service (loopback) or other containers on the internal net.
+    expose: ["8000"]
+    networks: [internal]
+    mem_limit: 1g  # STL validation is streamed and capped (MAX_STL_BYTES / MAX_STL_TRIANGLES), this is the backstop
+    cpus: 1
+    pids_limit: 256
     depends_on: [postgres, redis, minio]
+
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      MINIO_BUCKET: ${MINIO_BUCKET:-aerotunnel}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-110MB}
+    volumes: [./proxy/Caddyfile:/etc/caddy/Caddyfile:ro]
+    ports: ["127.0.0.1:${PROXY_PORT:-8080}:80"]
+    networks: [internal, default]
+    mem_limit: 256m
+    read_only: true
+    tmpfs: [/data, /config]
+    depends_on: [api, minio]
 
   worker:
     build:
       context: .
       dockerfile: worker/Dockerfile
+    # Solver queue only (concurrency 1). Maintenance tasks have their own worker so a 30-minute run cannot starve them.
+    command: [celery, -A, worker.celery_app, worker, -Q, celery, --loglevel=INFO, --concurrency=1, -n, 'solver@%h']
     env_file: .env
     environment:
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
@@ -54,6 +75,8 @@ services:
       PARAVIEW_IMAGE: ${PARAVIEW_IMAGE:-aerotunnel/paraview:5.11}
       WORK_VOLUME: aerotunnel_workdata
       WORK_DIR: /work
+      REAPER_STALE_MINUTES: ${REAPER_STALE_MINUTES:-10}
+      REAPER_STARTUP_STALE_SECONDS: ${REAPER_STARTUP_STALE_SECONDS:-120}
     volumes:
       # SECURITY: the Docker socket is root-equivalent on the host. It is needed to start the
       # isolated (network_mode=none) OpenFOAM/ParaView containers. See worker/worker/runner.py.
@@ -63,6 +86,27 @@ services:
     networks: [internal]
     mem_limit: 2g
     cpus: 1
+    depends_on: [postgres, redis, minio]
+
+  # Celery beat + maintenance worker: orphan-run reaper (every REAPER_INTERVAL_S) and the 30-day retention purge
+  # (backup for the MinIO lifecycle rule). Needs the Docker socket to remove stray aerotunnel-* containers.
+  maintenance:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    command: [celery, -A, worker.celery_app, worker, -B, -Q, maintenance, --loglevel=INFO, --concurrency=1, -n, 'maint@%h']
+    env_file: .env
+    environment:
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
+      CELERY_BEAT_SCHEDULE: /tmp/celerybeat-schedule
+      REAPER_STALE_MINUTES: ${REAPER_STALE_MINUTES:-10}
+      REAPER_STARTUP_STALE_SECONDS: ${REAPER_STARTUP_STALE_SECONDS:-120}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - workdata:/work  # to delete work dirs of crashed runs
+    networks: [internal]
+    mem_limit: 512m
+    cpus: 0.5
     depends_on: [postgres, redis, minio]
 
   # Build-only helper: `docker compose --profile images build paraview`

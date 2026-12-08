@@ -5,65 +5,140 @@ exactly 2 non-degenerate triangles. Edges with 1 triangle are "open", with >2 "n
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import re
+from typing import BinaryIO
 
 import numpy as np
 
 from .models import StlValidation
 
-_VERTEX_RE = re.compile(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", re.IGNORECASE)
+_VERTEX_RE = re.compile(rb"vertex[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S+)", re.IGNORECASE)
+_REC = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")])
+_CHUNK = 1 << 20
+_MAX_LINE = 1 << 16  # a "line" longer than this without a newline is not an STL
 
 
 class StlError(ValueError):
     pass
 
 
+class StlTooLarge(StlError):
+    """More triangles than allowed; parsing stopped early. `count` = triangles seen so far (lower bound for ASCII)."""
+
+    def __init__(self, count: int, limit: int) -> None:
+        super().__init__(f"too many triangles: at least {count}, limit is {limit}")
+        self.count, self.limit = count, limit
+
+
 def detect_encoding(data: bytes) -> str:
     """Binary iff the length matches 84 + 50*N exactly (many binary files start with 'solid')."""
-    if len(data) >= 84:
-        n = int.from_bytes(data[80:84], "little")
-        if len(data) == 84 + 50 * n:
-            return "binary"
-    if data.lstrip()[:5].lower() == b"solid" and b"facet" in data[:4096 + len(data) // 2]:
+    return _sniff(data[:84], len(data))
+
+
+def _sniff(head: bytes, size: int) -> str:
+    if len(head) >= 84 and size == 84 + 50 * int.from_bytes(head[80:84], "little"):
+        return "binary"
+    if head.lstrip()[:5].lower() == b"solid":
         return "ascii"
     raise StlError("not a valid binary or ASCII STL (size/header mismatch)")
 
 
-def parse_stl(data: bytes) -> tuple[np.ndarray, str]:
-    """Returns (triangles float32 array of shape (n, 3, 3), encoding)."""
-    enc = detect_encoding(data)
+def _read_exact(fp: BinaryIO, n: int) -> bytes:
+    parts, left = [], n
+    while left > 0:
+        b = fp.read(min(left, _CHUNK))
+        if not b:
+            break
+        parts.append(b)
+        left -= len(b)
+    return b"".join(parts)
+
+
+def parse_stl_stream(fp: BinaryIO, size: int, *, max_triangles: int | None = None) -> tuple[np.ndarray, str]:
+    """Sequential parse with bounded memory. `size` = total byte length (known from HEAD / len()).
+
+    Binary: the triangle count comes from the header and is checked BEFORE the body is read.
+    ASCII: vertices are converted chunk by chunk and parsing stops as soon as max_triangles is exceeded,
+    so a hostile file cannot make us allocate more than ~max_triangles*36 bytes (+ one 1 MiB chunk).
+    """
+    head = _read_exact(fp, 84)
+    enc = _sniff(head, size)
     if enc == "binary":
-        n = int.from_bytes(data[80:84], "little")
-        rec = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")])
-        tris = np.frombuffer(data, dtype=rec, count=n, offset=84)["v"].astype(np.float32)
-    else:
+        n = int.from_bytes(head[80:84], "little")
+        if max_triangles is not None and n > max_triangles:
+            raise StlTooLarge(n, max_triangles)
+        body = _read_exact(fp, 50 * n)
+        if len(body) != 50 * n:
+            raise StlError("binary STL is truncated")
+        return np.frombuffer(body, dtype=_REC, count=n)["v"].astype(np.float32), enc
+
+    limit_v = None if max_triangles is None else 3 * max_triangles
+    parts: list[np.ndarray] = []
+    total = 0
+    carry = head
+    while True:
+        chunk = fp.read(_CHUNK)
+        buf = carry + chunk
+        if chunk:
+            cut = buf.rfind(b"\n")
+            if cut < 0:
+                if len(buf) > _MAX_LINE:
+                    raise StlError("ASCII STL contains an over-long line")
+                carry = buf
+                continue
+            buf, carry = buf[: cut + 1], buf[cut + 1:]
+            if len(carry) > _MAX_LINE:
+                raise StlError("ASCII STL contains an over-long line")
+        else:
+            carry = b""
         try:
-            vals = [(float(a), float(b), float(c)) for a, b, c in _VERTEX_RE.findall(data)]
+            vals = [(float(a), float(b), float(c)) for a, b, c in _VERTEX_RE.findall(buf)]
         except ValueError as exc:
             raise StlError("ASCII STL contains a non-numeric vertex") from exc
-        if len(vals) % 3:
-            raise StlError("ASCII STL vertex count is not a multiple of 3")
-        tris = np.asarray(vals, dtype=np.float32).reshape(-1, 3, 3)
-    return tris, enc
+        if vals:
+            total += len(vals)
+            if limit_v is not None and total > limit_v:
+                raise StlTooLarge(total // 3, max_triangles)  # type: ignore[arg-type]
+            parts.append(np.asarray(vals, dtype=np.float32))
+        if not chunk:
+            break
+    if total % 3:
+        raise StlError("ASCII STL vertex count is not a multiple of 3")
+    if total == 0:
+        raise StlError("not a valid binary or ASCII STL (no facets)")
+    return np.concatenate(parts).reshape(-1, 3, 3), enc
+
+
+def parse_stl(data: bytes, *, max_triangles: int | None = None) -> tuple[np.ndarray, str]:
+    """Returns (triangles float32 array of shape (n, 3, 3), encoding)."""
+    return parse_stl_stream(io.BytesIO(data), len(data), max_triangles=max_triangles)
 
 
 def write_binary_stl(tris: np.ndarray) -> bytes:
     n = len(tris)
-    rec = np.zeros(n, dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")]))
+    rec = np.zeros(n, dtype=_REC)
     rec["v"] = tris
     return b"aerotunnel".ljust(80, b"\0") + n.to_bytes(4, "little") + rec.tobytes()
 
 
 def validate_stl(data: bytes, *, max_bytes: int, max_triangles: int) -> StlValidation:
+    return validate_stl_stream(io.BytesIO(data), len(data), max_bytes=max_bytes, max_triangles=max_triangles)
+
+
+def validate_stl_stream(fp: BinaryIO, size: int, *, max_bytes: int, max_triangles: int) -> StlValidation:
     errors: list[str] = []
-    if len(data) > max_bytes:
-        return StlValidation(ok=False, size_bytes=len(data), errors=[f"file is {len(data)} bytes, limit is {max_bytes}"])
+    if size > max_bytes:
+        return StlValidation(ok=False, size_bytes=size, errors=[f"file is {size} bytes, limit is {max_bytes}"])
     try:
-        tris, enc = parse_stl(data)
+        tris, enc = parse_stl_stream(fp, size, max_triangles=max_triangles)
+    except StlTooLarge as exc:
+        return StlValidation(ok=False, size_bytes=size, triangles=exc.count, errors=[str(exc)])
     except StlError as exc:
-        return StlValidation(ok=False, size_bytes=len(data), errors=[str(exc)])
+        return StlValidation(ok=False, size_bytes=size, errors=[str(exc)])
     n = len(tris)
-    rep: dict = dict(encoding=enc, size_bytes=len(data), triangles=n)
+    rep: dict = dict(encoding=enc, size_bytes=size, triangles=n)
     if n == 0:
         return StlValidation(ok=False, errors=["STL contains no triangles"], **rep)
     if n > max_triangles:
@@ -97,3 +172,26 @@ def validate_stl(data: bytes, *, max_bytes: int, max_triangles: int) -> StlValid
     if nonman:
         errors.append(f"non-manifold mesh: {nonman} edges belong to more than 2 triangles")
     return StlValidation(ok=closed and not degenerate, errors=errors, **rep)
+
+
+class HashingReader:
+    """Wraps a binary stream and SHA-256-hashes every byte read through it (single pass with validation)."""
+
+    def __init__(self, fp: BinaryIO) -> None:
+        self._fp = fp
+        self._h = hashlib.sha256()
+        self.bytes_read = 0
+
+    def read(self, n: int = -1) -> bytes:
+        b = self._fp.read(n)
+        self._h.update(b)
+        self.bytes_read += len(b)
+        return b
+
+    def drain(self) -> None:
+        """Consume the rest (validation may stop early) so the digest covers the whole object."""
+        while self.read(_CHUNK):
+            pass
+
+    def hexdigest(self) -> str:
+        return self._h.hexdigest()

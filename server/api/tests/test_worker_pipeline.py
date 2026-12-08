@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 
 import pytest
@@ -17,16 +18,19 @@ from .helpers import cube_stl
 
 def make(tmp_path, runner_kwargs=None, case_body=None, geometry=False):
     repo, storage, bus = InMemoryRepository(), MemoryStorage(), InMemoryEventBus()
+    sha = None
     p = repo.add_project(Project(name="P"))
     body = dict(case_body or CASE_BODY)
     if geometry:
         from app.models import Geometry, GeometryStatus
-        g = repo.add_geometry(Geometry(project_id=p.id, name="cube", size_bytes=1, status=GeometryStatus.valid))
-        storage.put_bytes(geometry_key(g.id), cube_stl(0.2))
+        stl = cube_stl(0.2)
+        sha = hashlib.sha256(stl).hexdigest()
+        g = repo.add_geometry(Geometry(project_id=p.id, name="cube", size_bytes=len(stl), status=GeometryStatus.valid, sha256=sha))
+        storage.put_bytes(geometry_key(g.id, sha), stl)
         body["geometry"] = {"kind": "mesh", "geometry_id": str(g.id)}
         body["domain"] = {"mode": "3d", "size_x": 2, "size_y": 1, "size_z": 1, "nx": 40, "ny": 20, "nz": 20}
     case = repo.add_case(Case(project_id=p.id, **CaseCreate(**body).model_dump()))
-    run = repo.add_run(Run(case_id=case.id, backend=SolverBackendKind.openfoam))
+    run = repo.add_run(Run(case_id=case.id, backend=SolverBackendKind.openfoam, geometry_sha256=sha if geometry else None))
     cfg = WorkerSettings()
     cfg.work_dir = str(tmp_path)
     runner = FakeRunner(bus=bus, **(runner_kwargs or {}))
