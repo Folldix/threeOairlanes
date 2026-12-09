@@ -375,6 +375,8 @@ export interface components {
             source_url?: string | null;
             /** Glb Url */
             glb_url?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -550,6 +552,8 @@ export interface components {
             log_key?: string | null;
             /** Log Url */
             log_url?: string | null;
+            /** Geometry Sha256 */
+            geometry_sha256?: string | null;
             /**
              * Created At
              * Format: date-time
