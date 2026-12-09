@@ -216,13 +216,24 @@ pub async fn load_geometry_bytes(
 /// Позиції вершин активної моделі для відображення: сирі байти (Float32 LE, `[x,y,z]` на вершину,
 /// 3 вершини на трикутник, одиниці моделі після `zUp`), без JSON. Парсинг уже виконано в Rust.
 #[tauri::command]
-pub fn take_display_mesh(store: State<'_, GeometryStore>) -> Result<tauri::ipc::Response, String> {
-    let g = store.0.lock().map_err(lock_err)?;
-    let Some(g) = g.as_ref() else {
-        return Err("геометрію не завантажено".into());
+pub async fn take_display_mesh(
+    store: State<'_, GeometryStore>,
+) -> Result<tauri::ipc::Response, String> {
+    // Під mutex лише клонуємо Arc; копіювання вершин (до сотень МБ) — у фоновому потоці,
+    // щоб не блокувати головний потік (async-команда + spawn_blocking).
+    let mesh = {
+        let g = store.0.lock().map_err(lock_err)?;
+        match g.as_ref() {
+            Some(g) => Arc::clone(&g.mesh),
+            None => return Err("геометрію не завантажено".into()),
+        }
     };
-    let bytes: &[u8] = bytemuck::cast_slice(&g.mesh.vertices);
-    Ok(tauri::ipc::Response::new(bytes.to_vec()))
+    let bytes = blocking(move || {
+        let b: &[u8] = bytemuck::cast_slice(&mesh.vertices);
+        Ok(b.to_vec())
+    })
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// Нативний діалог вибору STL/OBJ/GLB. `null`, якщо скасовано.
