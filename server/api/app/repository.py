@@ -2,10 +2,28 @@
 from __future__ import annotations
 
 import threading
+from datetime import datetime, timezone
 from typing import Iterable, Protocol
 from uuid import UUID
 
 from .models import ACTIVE_STATUSES, Case, Geometry, Project, Result, Run, RunStatus
+
+
+def plan_transition(cur: Run, changes: dict, expected_from: Iterable[RunStatus] | None, stale_before: datetime | None) -> Run | None:
+    """Pure decision shared by all repositories: the run after the transition, or None if a guard fails.
+
+    Guards: `expected_from` (None = any NON-terminal status, so a finished run is never resurrected), and
+    `stale_before` (the heartbeat `updated_at` must still be older than this, i.e. nobody refreshed it since the caller
+    decided the run was dead). `changes` is MERGED into the stored row, not written over a stale copy; `updated_at`
+    is refreshed unless given explicitly."""
+    allowed = frozenset(expected_from) if expected_from is not None else ACTIVE_STATUSES
+    if cur.status not in allowed:
+        return None
+    if stale_before is not None and not cur.updated_at < stale_before:
+        return None
+    upd = dict(changes)
+    upd.setdefault("updated_at", datetime.now(timezone.utc))
+    return cur.model_copy(update=upd)
 
 
 class Repository(Protocol):
@@ -17,7 +35,9 @@ class Repository(Protocol):
     def get_case(self, id: UUID) -> Case | None: ...
     def add_run(self, r: Run) -> Run: ...
     def get_run(self, id: UUID) -> Run | None: ...
-    def save_run(self, r: Run) -> Run: ...
+    def save_run(self, r: Run) -> Run: ...  # unconditional upsert: only for creation and tests
+    def transition_run(self, run_id: UUID, *, expected_from: Iterable[RunStatus] | None = None,
+                       stale_before: datetime | None = None, **changes) -> Run | None: ...  # atomic conditional update
     def count_active_runs(self, user_id: str) -> int: ...
     def add_run_if_under_limit(self, r: Run, limit: int) -> Run | None: ...  # atomic check + insert; None if the limit is reached
     def list_runs_by_status(self, statuses: Iterable[RunStatus]) -> list[Run]: ...
@@ -65,8 +85,18 @@ class InMemoryRepository:
         return self._runs.get(id)
 
     def save_run(self, r: Run) -> Run:
-        self._runs[r.id] = r
+        with self._lock:
+            self._runs[r.id] = r
         return r
+
+    def transition_run(self, run_id: UUID, *, expected_from: Iterable[RunStatus] | None = None,
+                       stale_before: datetime | None = None, **changes) -> Run | None:
+        with self._lock:
+            cur = self._runs.get(run_id)
+            new = plan_transition(cur, changes, expected_from, stale_before) if cur is not None else None
+            if new is not None:
+                self._runs[run_id] = new
+            return new
 
     def get_result(self, run_id: UUID) -> Result | None:
         return self._results.get(run_id)

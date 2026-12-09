@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import threading
 from contextlib import nullcontext
+from datetime import datetime
 from typing import Callable, Iterable, TypeVar
 from uuid import UUID
 
-from sqlalchemy import JSON, String, create_engine, func, select, text
+from sqlalchemy import JSON, String, create_engine, func, select, text, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from .models import ACTIVE_STATUSES, Case, Geometry, Project, Result, Run, RunStatus
+from .repository import plan_transition
 
 
 class Base(DeclarativeBase):
@@ -117,6 +119,24 @@ class SqlRepository:
 
     def get_run(self, id: UUID) -> Run | None:
         return self._get(RunRow, Run, id)
+
+    def transition_run(self, run_id: UUID, *, expected_from: Iterable[RunStatus] | None = None,
+                       stale_before: datetime | None = None, **changes) -> Run | None:
+        """Atomic conditional transition (see repository.plan_transition). The row is locked (SELECT ... FOR UPDATE on
+        PostgreSQL, process lock on SQLite), the guards are evaluated on the freshly read row, and the write is a
+        conditional `UPDATE ... WHERE id=:id AND status=:seen` whose rowcount is checked (0 rows -> None)."""
+        is_pg = self.engine.dialect.name == "postgresql"
+        with (nullcontext() if is_pg else self._local_lock), self._Session.begin() as s:
+            row = s.execute(select(RunRow).where(RunRow.id == str(run_id)).with_for_update()).scalar_one_or_none()
+            if row is None:
+                return None
+            cur = Run.model_validate(row.data)
+            new = plan_transition(cur, changes, expected_from, stale_before)
+            if new is None:
+                return None
+            res = s.execute(update(RunRow).where(RunRow.id == str(run_id), RunRow.status == row.status)
+                            .values(data=new.model_dump(mode="json"), status=new.status.value))
+            return new if res.rowcount == 1 else None
 
     def count_active_runs(self, user_id: str) -> int:
         with self._Session() as s:

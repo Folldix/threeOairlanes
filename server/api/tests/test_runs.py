@@ -59,12 +59,14 @@ def test_cancel_other_users_run_forbidden(client):
 
 
 def test_result_links_are_signed(client, env):
-    from app.models import ArtifactKeys, Result, SliceKeys
+    from app.models import ArtifactKeys, Result, RunStatus, SliceKeys
     c = _case(client)
     run = client.post(f"/api/cases/{c['id']}/runs").json()
     keys = ArtifactKeys(slices=[SliceKeys(field="Umag", axis="z", header_key="runs/x/slices/Umag_z.json", data_key="runs/x/slices/Umag_z.bin")],
                         surface_cp="runs/x/surface/model_cp.glb", log="runs/x/logs/run.log")
     env.repo.save_result(Result(run_id=uuid.UUID(run["id"]), cd=1.1, cl=0.0, artifact_keys=keys))
+    assert client.get(f"/api/runs/{run['id']}/result").status_code == 404  # not exposed until the run is done
+    env.repo.transition_run(uuid.UUID(run["id"]), status=RunStatus.done)
     res = client.get(f"/api/runs/{run['id']}/result").json()
     assert "Umag_z.bin" in res["artifacts"]["slices"][0]["data_url"] and "X-Amz-Signature=get" in res["artifacts"]["slices"][0]["data_url"]
     assert "X-Amz-Signature=get" in res["artifacts"]["surface_cp_url"] and res["artifacts"]["vtk_url"] is None

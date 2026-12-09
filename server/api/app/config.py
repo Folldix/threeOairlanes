@@ -41,9 +41,14 @@ class Settings:
     max_active_runs_per_user: int = int(os.getenv("MAX_ACTIVE_RUNS_PER_USER", "1"))
 
     # Orphan-run reaper: an active run whose `updated_at` heartbeat (worker writes it every <= 30 s) is older than
-    # this is considered dead. At worker startup a shorter grace is used.
+    # this is considered dead. At worker startup a shorter grace is used (the API startup reaper uses the
+    # conservative periodic threshold plus Celery inspect, never the short one).
     reaper_stale_minutes: float = float(os.getenv("REAPER_STALE_MINUTES", "10"))
     reaper_startup_stale_seconds: float = float(os.getenv("REAPER_STARTUP_STALE_SECONDS", "120"))
+    # Runs stuck in `queued` (task lost by the broker/worker restart): failed after the SLA if no Celery task is found;
+    # if Celery could not be asked (inspect timeout / broker unreadable) only the much longer hard SLA applies.
+    reaper_queued_sla_minutes: float = float(os.getenv("REAPER_QUEUED_SLA_MINUTES", "30"))
+    reaper_queued_hard_sla_minutes: float = float(os.getenv("REAPER_QUEUED_HARD_SLA_MINUTES", "240"))
     reaper_interval_s: int = int(os.getenv("REAPER_INTERVAL_S", "60"))
     purge_interval_s: int = int(os.getenv("PURGE_INTERVAL_S", str(6 * 3600)))
 

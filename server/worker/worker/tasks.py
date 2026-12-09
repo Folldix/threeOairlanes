@@ -44,12 +44,24 @@ def _maintenance_deps():
 
 
 def celery_task_alive(run_id: str) -> bool | None:
-    """True/False from the broker's view of executing tasks (task_id == run_id); None if no worker answered."""
-    insp = app.control.inspect(timeout=2.0)
-    active = insp.active()
-    if active is None:
+    """True/False from the broker's view of workers' tasks (task_id == run_id); None if no worker answered."""
+    from app.queue import inspect_task_ids
+
+    ids = inspect_task_ids(app)
+    return None if ids is None else run_id in ids
+
+
+def celery_known_task_ids() -> set[str] | None:
+    """Every task id Celery knows: workers' active/reserved/scheduled + still pending in the broker list (a task waiting
+    behind a busy concurrency-1 worker is not reserved yet). None if either source could not be read -> liveness unknown."""
+    from app.config import settings
+    from app.queue import broker_pending_ids, inspect_task_ids
+
+    held = inspect_task_ids(app)
+    pending = broker_pending_ids(settings.broker_url)
+    if held is None or pending is None:
         return None
-    return any(t.get("id") == run_id for tasks in active.values() for t in tasks)
+    return held | pending
 
 
 def cleanup_workdirs(work_dir: str, keep_run_ids: set[str], *, min_age_s: float = 3600.0, now: float | None = None) -> list[str]:
@@ -78,10 +90,11 @@ def cleanup_workdirs(work_dir: str, keep_run_ids: set[str], *, min_age_s: float 
 def reap_and_clean(*, stale_after: timedelta | None = None) -> dict:
     """Fail orphaned runs (DB) and remove stray aerotunnel-* containers (Docker). Safe to call repeatedly."""
     from app.models import ACTIVE_STATUSES
-    from app.reaper import reap_orphans
+    from app.reaper import reap_orphans, reap_stuck_queued
 
     deps = _maintenance_deps()
     reaped = reap_orphans(deps.repo, deps.bus, stale_after=stale_after, alive=celery_task_alive)
+    reaped += reap_stuck_queued(deps.repo, deps.bus, queued_task_ids=celery_known_task_ids)
     keep = {str(r.id) for r in deps.repo.list_runs_by_status(ACTIVE_STATUSES)}
     removed = deps.runner.remove_orphans(keep)
     dirs = cleanup_workdirs(deps.cfg.work_dir, keep)

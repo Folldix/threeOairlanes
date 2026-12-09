@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager, closing
-from datetime import timedelta
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -17,7 +16,7 @@ from .models import (
     GeometryFormat, GeometryRef, GeometryStatus, GeometryUpload, Project, ProjectCreate, Result, Run,
     RunCreate, RunEvent, RunStatus, SliceLinks, SolverBackendKind,
 )
-from .queue import RunQueue
+from .queue import RunQueue, inspect_task_ids
 from .reaper import reap_orphans
 from .repository import Repository
 from .storage import Storage, geometry_key, geometry_staging_key, geometry_upload_key
@@ -52,6 +51,26 @@ def _links(res: Result, storage: Storage) -> Result:
     return res.model_copy(update={"artifacts": links})
 
 
+def _celery_alive_check():
+    """alive(run_id) for the startup reaper; None (liveness unknown) when Celery is disabled or does not answer."""
+    if not settings.celery_enabled:
+        return None
+    from .queue import CeleryRunQueue
+
+    q = get_queue()
+    if not isinstance(q, CeleryRunQueue):
+        return None
+    cache: dict = {}
+
+    def alive(run_id: str) -> bool | None:
+        if "ids" not in cache:
+            cache["ids"] = inspect_task_ids(q._app())
+        ids = cache["ids"]
+        return None if ids is None else run_id in ids
+
+    return alive
+
+
 def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -62,7 +81,9 @@ def create_app() -> FastAPI:
         except Exception as exc:
             log.warning("Object storage not ready: %s", exc)
         try:  # free the "1 active run" slot of runs whose worker died while the API was down
-            await run_in_threadpool(reap_orphans, get_repo(), get_bus(), stale_after=timedelta(seconds=settings.reaper_startup_stale_seconds))
+            # Conservative: the SAME threshold (REAPER_STALE_MINUTES) and Celery liveness check as the periodic reaper.
+            # A worker that is merely slow to heartbeat is never failed by an API restart; writes are conditional anyway.
+            await run_in_threadpool(reap_orphans, get_repo(), get_bus(), alive=_celery_alive_check())
         except Exception as exc:
             log.warning("Startup reaper failed: %s", exc)
         yield
@@ -215,7 +236,7 @@ def create_app() -> FastAPI:
         if run is None:
             raise HTTPException(409, f"Active run limit reached ({settings.max_active_runs_per_user} per user)")
         if not queue.enqueue(str(run.id)):
-            run = repo.save_run(run.model_copy(update={"status": RunStatus.failed, "error": "Task queue unavailable"}))
+            repo.transition_run(run.id, expected_from=[RunStatus.queued], status=RunStatus.failed, error="Task queue unavailable")
             raise HTTPException(503, "Task queue unavailable")
         return run
 
@@ -242,16 +263,20 @@ def create_app() -> FastAPI:
         # 2) revoke: drops the task if it has not been picked up yet.
         queue.revoke(str(run_id))
         if r.status is RunStatus.queued:
-            r = repo.save_run(r.model_copy(update={"status": RunStatus.cancelled, "error": "Cancelled by user"}))
-            bus.publish(run_id, run_to_event(r).model_dump(mode="json"))
+            # Conditional: if a worker claimed the run in the meantime it is cancelled cooperatively via the flag set above.
+            moved = repo.transition_run(run_id, expected_from=[RunStatus.queued], status=RunStatus.cancelled, error="Cancelled by user")
+            r = moved or repo.get_run(run_id) or r
+            if moved is not None:
+                bus.publish(run_id, run_to_event(r).model_dump(mode="json"))
         return _with_run_links(r, storage)
 
     @app.get("/api/runs/{run_id}/result", response_model=Result, operation_id="getRunResult", tags=["runs"])
     def get_result(run_id: UUID, repo: Repository = Depends(get_repo), storage: Storage = Depends(get_storage)):
-        if repo.get_run(run_id) is None:
+        run = repo.get_run(run_id)
+        if run is None:
             raise HTTPException(404, "Run not found")
         res = repo.get_result(run_id)
-        if res is None:
+        if res is None or run.status is not RunStatus.done:  # a result written by a worker that lost the race is never exposed
             raise HTTPException(404, "Result not available yet")
         return _links(res, storage)
 

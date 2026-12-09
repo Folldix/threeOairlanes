@@ -42,17 +42,79 @@ def reap_orphans(
     for run in repo.list_runs_by_status(RUNNING_STATUSES):
         age = now - run.updated_at
         verdict = alive(str(run.id)) if alive and age > min(GRACE, stale_after) else None
-        orphan = (age > stale_after and verdict is not True) or (age > GRACE and verdict is False)
-        if not orphan:
+        by_age = age > stale_after and verdict is not True
+        if not (by_age or (age > GRACE and verdict is False)):
             continue
         msg = f"Run orphaned: no heartbeat for {int(age.total_seconds() // 60)} min (worker stopped or crashed)"
-        failed = repo.save_run(run.model_copy(update={"status": RunStatus.failed, "error": msg, "updated_at": now}))
+        # Conditional write: only if the run is STILL active and its heartbeat is still older than the cut-off the verdict
+        # was based on. A worker that finished (done/cancelled/failed) or heartbeated since we listed the runs wins.
+        cutoff = now - (stale_after if by_age else GRACE)
+        failed = repo.transition_run(run.id, expected_from=RUNNING_STATUSES, stale_before=cutoff,
+                                     status=RunStatus.failed, error=msg, updated_at=now)
+        if failed is None:
+            log.info("reaper skipped run %s: it changed state or heartbeated meanwhile", run.id)
+            continue
         log.warning("reaped run %s (%s, stage=%s): %s", run.id, run.status.value, run.stage, msg)
         reaped.append(failed)
-        if bus is not None:
-            try:
-                bus.publish(failed.id, RunEvent(run_id=failed.id, status=failed.status, stage=failed.stage, progress=failed.progress,
-                                                step=failed.step, error=failed.error).model_dump(mode="json"))
-            except Exception as exc:  # best effort; DB is the source of truth
-                log.warning("publish failed: %s", exc)
+        _publish(bus, failed)
+    return reaped
+
+
+def _publish(bus: EventBus | None, run: Run) -> None:
+    if bus is None:
+        return
+    try:
+        bus.publish(run.id, RunEvent(run_id=run.id, status=run.status, stage=run.stage, progress=run.progress,
+                                     step=run.step, error=run.error).model_dump(mode="json"))
+    except Exception as exc:  # best effort; DB is the source of truth
+        log.warning("publish failed: %s", exc)
+
+
+QUEUED_LOST_MSG = "Задачу втрачено чергою, запустіть повторно"
+
+
+def reap_stuck_queued(
+    repo: Repository,
+    bus: EventBus | None = None,
+    *,
+    sla: timedelta | None = None,
+    hard_sla: timedelta | None = None,
+    queued_task_ids: Callable[[], set[str] | None] | None = None,
+    now: datetime | None = None,
+) -> list[Run]:
+    """Fail runs stuck in `queued` whose Celery task is gone (lost broker message, flushed Redis), freeing the user's slot.
+
+    `queued_task_ids()` returns every task id Celery knows (workers' active/reserved/scheduled + the broker's pending list)
+    or None when that could not be determined (inspect timeout, broker unreadable). Then:
+      * age > sla and ids known and the run is not among them -> failed;
+      * ids unknown -> never judged by the normal SLA, only by the much longer `hard_sla`.
+    The write is conditional on `status='queued'`, so a worker that just claimed the run (or a cancel) wins the race."""
+    sla = sla if sla is not None else timedelta(minutes=settings.reaper_queued_sla_minutes)
+    hard_sla = hard_sla if hard_sla is not None else timedelta(minutes=settings.reaper_queued_hard_sla_minutes)
+    now = now or datetime.now(timezone.utc)
+    candidates = [r for r in repo.list_runs_by_status([RunStatus.queued]) if now - r.created_at > sla]
+    if not candidates:
+        return []
+    try:
+        known = queued_task_ids() if queued_task_ids else None
+    except Exception as exc:
+        log.warning("queued liveness check failed: %s", exc)
+        known = None
+    reaped: list[Run] = []
+    for run in candidates:
+        age = now - run.created_at
+        if known is not None:
+            lost = str(run.id) not in known
+        else:
+            lost = age > max(hard_sla, sla)
+        if not lost:
+            continue
+        failed = repo.transition_run(run.id, expected_from=[RunStatus.queued], stale_before=now - sla,
+                                     status=RunStatus.failed, error=QUEUED_LOST_MSG, updated_at=now)
+        if failed is None:
+            continue
+        log.warning("reaped queued run %s: no Celery task after %d min (ids %s)", run.id, int(age.total_seconds() // 60),
+                    "known" if known is not None else "unknown")
+        reaped.append(failed)
+        _publish(bus, failed)
     return reaped

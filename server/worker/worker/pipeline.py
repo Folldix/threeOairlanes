@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import shutil
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ import numpy as np
 from app.events import EventBus
 from app.models import (
     ArtifactKeys, ForceSample, GeometryRef, GeometryStatus, Result, Run, RunEvent, RunStatus, SliceKeys, DomainMode,
+    TERMINAL_STATUSES,
 )
 from app.repository import Repository
 from app.storage import Storage, geometry_key, run_key
@@ -48,6 +50,11 @@ class PipelineError(Exception):
 
 class RunCancelled(Exception):
     pass
+
+
+class RunLost(Exception):
+    """A conditional DB update matched 0 rows: the reaper / cancel path already moved the run to a terminal state.
+    The worker must stop at once (kill the container, write no result, never resurrect the run)."""
 
 
 @dataclass
@@ -78,6 +85,8 @@ class RunContext:
     _last_beat: float = -1e9
     _containers: list[str] = field(default_factory=list)
     _logf: object = None
+    lost: threading.Event = field(default_factory=threading.Event)
+    _pending: dict = field(default_factory=dict)
 
     # ---- logging
     def log(self, stage: str, line: str) -> None:
@@ -98,10 +107,13 @@ class RunContext:
         return f"{self.deps.cfg.work_dir.rstrip('/')}/{self.run.id}"
 
     def should_cancel(self) -> bool:
-        return self.deps.bus.is_cancel_requested(self.run.id)
+        # `lost` (reaper/cancel already finalised the run) also makes the container watchdog kill the container.
+        return self.lost.is_set() or self.deps.bus.is_cancel_requested(self.run.id)
 
     def check_cancel(self) -> None:
-        if self.should_cancel():
+        if self.lost.is_set():
+            raise RunLost()
+        if self.deps.bus.is_cancel_requested(self.run.id):
             raise RunCancelled()
 
     def remaining(self) -> float:
@@ -116,13 +128,19 @@ class RunContext:
         upd.update(extra)
         upd["updated_at"] = Run.model_fields["updated_at"].default_factory()
         self.run = self.run.model_copy(update=upd)
+        self._pending.update({k: v for k, v in upd.items() if k != "updated_at"})  # throttled changes are flushed with the next persisted one
         if residuals is not None:
             self.last_residuals = residuals
         now = self.deps.clock()
         if not force and now - self._last_emit < self.deps.event_interval:
             return
         self._last_emit = now
-        self.deps.repo.save_run(self.run)
+        changes, self._pending = self._pending, {}
+        # Atomic conditional write (never over a terminal run); merged into the stored row, not written over a stale copy.
+        persisted = self.deps.repo.transition_run(self.run.id, **changes)
+        if persisted is None:
+            self.lost.set()
+            raise RunLost()
         if emit:
             self.publish()
 
@@ -134,6 +152,8 @@ class RunContext:
             self._last_beat = now
             try:
                 self.update(force=True, emit=False)
+            except RunLost:
+                raise
             except Exception as exc:  # a DB blip must not kill the solver run
                 log.warning("heartbeat failed: %s", exc)
 
@@ -170,6 +190,8 @@ def run_container(ctx: RunContext, *, stage: str, image: str, script: str, on_li
             on_line(line)
 
     res: ContainerResult = ctx.deps.runner.run(spec, handle, ctx.should_cancel)
+    if ctx.lost.is_set():
+        raise RunLost()
     if res.cancelled:
         raise RunCancelled()
     if res.timed_out:
@@ -398,17 +420,40 @@ def upload_log(ctx: RunContext) -> str | None:
         return None
 
 
+def _heartbeat_loop(ctx: RunContext, stop: threading.Event) -> None:
+    """Independent of container output: refresh `updated_at` every cfg.heartbeat_interval_s with a conditional UPDATE.
+    0 rows (the reaper/cancel path finalised the run) sets ctx.lost, which makes the container watchdog kill the container."""
+    interval = max(ctx.deps.cfg.heartbeat_interval_s, 0.05)
+    while not stop.wait(interval):
+        try:
+            if ctx.deps.repo.transition_run(ctx.run.id) is None:
+                ctx.lost.set()
+                return
+        except Exception as exc:  # a DB blip must not kill the solver run
+            log.warning("heartbeat thread: %s", exc)
+
+
 def execute_run(run_id, deps: Deps) -> Run | None:
     repo = deps.repo
     run = repo.get_run(run_id)
     if run is None or run.status is not RunStatus.queued:
         return run  # unknown, already cancelled by the API, or duplicate delivery
+    # Claim: queued -> meshing atomically. Loses against a concurrent cancel/reaper/duplicate delivery; in that case
+    # nothing was touched (no work dir, no container).
+    claimed = repo.transition_run(run.id, expected_from=[RunStatus.queued], status=RunStatus.meshing, stage="prepare", progress=0.01)
+    if claimed is None:
+        return repo.get_run(run_id)
+    run = claimed
     case = repo.get_case(run.case_id)
     work = Path(deps.cfg.work_dir) / str(run.id)
     work.mkdir(parents=True, exist_ok=True)
     ctx = RunContext(deps=deps, run=run, case=case, dir=work, deadline=deps.clock() + deps.cfg.run_timeout_s)
+    stop_beat = threading.Event()
+    beat = threading.Thread(target=_heartbeat_loop, args=(ctx, stop_beat), daemon=True, name=f"heartbeat-{run.id}")
+    beat.start()
     final: dict
     result: Result | None = None
+    lost = False
     try:
         if case is None:
             raise PipelineError("Case not found")
@@ -419,6 +464,11 @@ def execute_run(run_id, deps: Deps) -> Run | None:
         out = step_postprocess(ctx)
         result = step_upload(ctx, out)
         final = dict(status=RunStatus.done, stage="done", progress=1.0, error=None)
+    except RunLost:
+        lost = True
+        _stop_containers(ctx)
+        ctx.log("pipeline", "run was finalised elsewhere (reaper/cancel); worker stopped")
+        final = {}
     except RunCancelled:
         _stop_containers(ctx)
         ctx.log("pipeline", "cancelled by user")
@@ -432,12 +482,28 @@ def execute_run(run_id, deps: Deps) -> Run | None:
         log.exception("run %s crashed", run.id)
         ctx.log("pipeline", f"FAILED: {type(exc).__name__}: {exc}")
         final = dict(status=RunStatus.failed, error=f"{type(exc).__name__}: {exc}"[:500])
+    stop_beat.set()
+    beat.join(timeout=5)
+    lost = lost or ctx.lost.is_set()
     log_key = upload_log(ctx)
+    if lost:
+        # Never write the result or change the status. Only attach the log to the already-final run (best effort).
+        if log_key:
+            try:
+                repo.transition_run(run.id, expected_from=TERMINAL_STATUSES, log_key=log_key)
+            except Exception as exc:
+                log.warning("could not attach log to finalised run: %s", exc)
+        shutil.rmtree(work, ignore_errors=True)
+        return repo.get_run(run.id)
     if result is not None and log_key:
         result.artifact_keys.log = log_key
     if result is not None:
-        repo.save_result(result)
-    ctx.update(log_key=log_key, force=True, emit=False, **final)  # persist, then publish exactly once (with Cd/Cl)
+        repo.save_result(result)  # not exposed by the API until the run is `done`
+    try:
+        ctx.update(log_key=log_key, force=True, emit=False, **final)  # persist, then publish exactly once (with Cd/Cl)
+    except RunLost:  # finalised by the reaper/cancel between the last step and now: keep their verdict
+        shutil.rmtree(work, ignore_errors=True)
+        return repo.get_run(run.id)
     ctx.publish(result)
     shutil.rmtree(work, ignore_errors=True)
     return ctx.run

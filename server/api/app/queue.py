@@ -47,6 +47,51 @@ class CeleryRunQueue:
             log.warning("Could not revoke run %s: %s", run_id, exc)
 
 
+def inspect_task_ids(celery_app: Celery, *, timeout: float = 2.0) -> set[str] | None:
+    """Ids of tasks that Celery workers hold (active + reserved + scheduled). None when ANY inspect call got no
+    answer (no worker replied, broker down): the caller must then treat liveness as unknown, never as 'lost'."""
+    try:
+        insp = celery_app.control.inspect(timeout=timeout)
+        parts = (insp.active(), insp.reserved(), insp.scheduled())
+    except Exception as exc:
+        log.warning("celery inspect failed: %s", exc)
+        return None
+    if any(p is None for p in parts):
+        return None
+    ids: set[str] = set()
+    for part in parts:
+        for tasks in part.values():
+            for t in tasks:
+                tid = t.get("id") or (t.get("request") or {}).get("id")  # scheduled() nests the task under "request"
+                if tid:
+                    ids.add(str(tid))
+    return ids
+
+
+def broker_pending_ids(broker_url: str, queues: tuple[str, ...] = ("celery",)) -> set[str] | None:
+    """Ids of tasks still waiting in the Redis broker lists (not yet prefetched by a worker, so invisible to inspect).
+    None if the broker cannot be read."""
+    import json
+
+    try:
+        import redis
+
+        r = redis.Redis.from_url(broker_url, socket_connect_timeout=2, socket_timeout=3)
+        ids: set[str] = set()
+        for q in queues:
+            for raw in r.lrange(q, 0, -1):
+                try:
+                    tid = json.loads(raw).get("headers", {}).get("id")
+                except (ValueError, AttributeError):
+                    continue
+                if tid:
+                    ids.add(str(tid))
+        return ids
+    except Exception as exc:
+        log.warning("cannot read broker queue: %s", exc)
+        return None
+
+
 class NullRunQueue:
     """CELERY_ENABLED=false: runs just stay 'queued'."""
 

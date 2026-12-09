@@ -375,11 +375,11 @@ def test_reaping_frees_the_active_run_slot(client, env):
 def test_pipeline_heartbeats_during_silent_stages(tmp_path):
     deps, run, runner = _pipeline(tmp_path)
     saves = []
-    orig = deps.repo.save_run
-    deps.repo.save_run = lambda r: (saves.append(r.updated_at), orig(r))[1]
+    orig = deps.repo.transition_run
+    deps.repo.transition_run = lambda *a, **kw: (r := orig(*a, **kw)) and (saves.append(r.updated_at), r)[1]
     deps.event_interval = 3600.0  # progress events throttled completely: only heartbeats can persist updated_at
     pipeline.execute_run(run.id, deps)
-    assert len(saves) > 6 and saves == sorted(saves)
+    assert len(saves) > 6 and saves == sorted(saves)  # heartbeats are conditional UPDATEs (thread + container lines)
 
 
 def test_add_run_if_under_limit_is_atomic_sqlite():
