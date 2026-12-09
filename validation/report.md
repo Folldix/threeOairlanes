@@ -1,6 +1,6 @@
 # Звіт валідації AeroTunnel
 
-Згенеровано `validation/compare.py` (2026-12-08 23:18 UTC). Еталони, допуски та джерела — у `validation/README.md` і `validation/cases/*.json`.
+Згенеровано `validation/compare.py` (2026-12-09 08:32 UTC). Еталони, допуски та джерела — у `validation/README.md` і `validation/cases/*.json`.
 
 **Gate-критеріїв не пройдено: 0.**
 
@@ -24,7 +24,7 @@ LBM: aerotunnel-solver-core (LBM D3Q19, TRT, wgpu), адаптер: NVIDIA GeFor
 | sphere_re100 | CD | 1.087 | CGW | 1.2106 | +11.4 % | ±15 % | так | PASS |
 | sphere_re300 | CD | 0.653 | CGW | 0.7102 | +8.8 % | ±20 % | так | PASS |
 
-- `sphere_re20` cd: Schiller–Naumann дає 2.61 (відхилення LBM +14 %).
+- `sphere_re20` cd: Schiller–Naumann дає 2.61 (відхилення LBM +9.4 % після виправлення freestream; було +14 % до нього).
 - `sphere_re100` cd: Schiller–Naumann: 1.092.
 - `sphere_re300` cd: Schiller–Naumann: 0.684. Після Re ≈ 275 слід нестаціонарний, середнє по хвосту (кроки 5000–8000) ще не повністю усталене.
 

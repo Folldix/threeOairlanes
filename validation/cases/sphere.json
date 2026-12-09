@@ -71,7 +71,7 @@
    "tol_rel": 0.15,
    "gate": true,
    "source": "CGW",
-   "note": "Schiller–Naumann дає 2.61 (відхилення LBM +14 %)."
+   "note": "Schiller–Naumann дає 2.61 (відхилення LBM +9.4 % після виправлення freestream; було +14 % до нього)."
   },
   {
    "run": "sphere_re100",
