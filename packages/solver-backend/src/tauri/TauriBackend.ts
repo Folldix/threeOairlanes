@@ -77,6 +77,7 @@ export class TauriBackend implements SolverBackend {
   private sliceReq: SliceRequest | null = null;
   private particles: ParticleOptions = { enabled: false };
   private caps: Promise<BackendCapabilities> | null = null;
+  private displayMesh: Float32Array | null = null;
 
   private setStatus(s: BackendStatus): void {
     if (this.status === s || this.status === "disposed") return;
@@ -173,11 +174,19 @@ export class TauriBackend implements SolverBackend {
     };
     if (opts.format) headers["x-format"] = opts.format;
     const dto = await this.call<GeometryInfoDto>("load_geometry_bytes", new Uint8Array(data), { headers });
+    this.displayMesh = null;
+    if (opts.displayMesh) {
+      // Меш уже розібрано в Rust: забираємо позиції вершин сирими байтами (без JSON), без повторного парсингу в UI.
+      const buf = await this.call<ArrayBuffer>("take_display_mesh");
+      this.displayMesh = new Float32Array(buf);
+    }
     return geometryInfoFromDto(dto);
   }
 
   takeDisplayMesh(): Float32Array | null {
-    return null; // нативна геометрія лишається в Rust; UI розбирає модель для відображення окремо
+    const m = this.displayMesh;
+    this.displayMesh = null;
+    return m;
   }
 
   releaseGeometry(): void {

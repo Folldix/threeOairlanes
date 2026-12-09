@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { CaseCreate } from "@aero-tunnel/api-client/types";
 import { parseDesktopDeepLink } from "@aero-tunnel/domain";
-import { isTauri, onDeepLink } from "@aero-tunnel/solver-backend";
+import { checkForUpdate, isTauri, onDeepLink, type AvailableUpdate } from "@aero-tunnel/solver-backend";
 import { AccuracyBadge, Button, cx, usePresentationHotkey, usePresentationStore, useSimStore, useThemeStore } from "@aero-tunnel/ui";
 import { ROUTES, navigate, useRoute, type Route } from "./router";
 import { StartScreen } from "./screens/Start";
@@ -28,6 +28,20 @@ export function App() {
   usePresentationHotkey();
   const Screen = SCREENS[route];
   const [linkNote, setLinkNote] = useState<string | null>(null);
+  const [update, setUpdate] = useState<AvailableUpdate | null>(null);
+  const [installing, setInstalling] = useState(false);
+
+  // Тихий фоновий чек оновлень при старті десктопу; помилки ігноруються (див. checkForUpdate).
+  useEffect(() => {
+    if (!isTauri()) return;
+    let stopped = false;
+    void checkForUpdate().then((u) => {
+      if (!stopped && u) setUpdate(u);
+    });
+    return () => {
+      stopped = true;
+    };
+  }, []);
 
   // Deep link `aerotunnel://open?case=...` (лише десктоп): inline-кейс відкриваємо в редакторі.
   useEffect(() => {
@@ -92,6 +106,25 @@ export function App() {
           </Button>
         </div>
       </header>
+      {update && (
+        <div className="flex items-center gap-3 border-b border-line bg-raise px-4 py-1 text-sm" role="status" data-testid="update-available">
+          <span>Доступна нова версія {update.version}.</span>
+          <Button
+            data-testid="update-install"
+            disabled={installing}
+            onClick={() => {
+              setInstalling(true);
+              update.install().catch((e: unknown) => {
+                console.warn("update:", e);
+                setInstalling(false);
+              });
+            }}
+          >
+            {installing ? "Оновлення…" : "Оновити застосунок"}
+          </Button>
+          <Button variant="ghost" onClick={() => setUpdate(null)}>Пізніше</Button>
+        </div>
+      )}
       {linkNote && <div className="border-b border-line bg-raise px-4 py-1 text-sm" data-testid="deeplink-note">{linkNote}</div>}
       <main className="min-h-0 flex-1">
         <Screen />

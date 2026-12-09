@@ -164,20 +164,23 @@ const prefersReducedMotion = (): boolean =>
 
 const MAX_HISTORY = 4000;
 
-/** Кеш геометрій для відображення: ключ — довжина + FNV-1a голови/хвоста файлу + формат + zUp. */
+/** Кеш геометрій для відображення: ключ — довжина + SHA-256 усього файлу + формат + zUp. */
 const displayCache = new Map<string, DisplayModel>();
 const DISPLAY_CACHE_MAX = 6;
 
-function modelKey(bytes: ArrayBuffer, format: ModelFormat, zUp: boolean): string {
-  const u = new Uint8Array(bytes);
-  const span = 1 << 16;
-  let h = 0x811c9dc5;
-  const mix = (from: number, to: number): void => {
-    for (let i = from; i < to; i++) h = Math.imul(h ^ u[i]!, 0x01000193) >>> 0;
-  };
-  mix(0, Math.min(u.length, span));
-  mix(Math.max(span, u.length - span), u.length);
-  return `${format}:${zUp ? "z" : "y"}:${u.length}:${h.toString(16)}`;
+async function modelKey(bytes: ArrayBuffer, format: ModelFormat, zUp: boolean): Promise<string> {
+  let hash: string;
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    // SHA-256 від УСЬОГО файлу (нативно, швидко); без secure-context — повний FNV-1a як запасний варіант.
+    const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    hash = Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
+  } else {
+    const u = new Uint8Array(bytes);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < u.length; i++) h = Math.imul(h ^ u[i]!, 0x01000193) >>> 0;
+    hash = `fnv${h.toString(16)}`;
+  }
+  return `${format}:${zUp ? "z" : "y"}:${bytes.byteLength}:${hash}`;
 }
 
 function cacheDisplay(key: string, m: DisplayModel): void {
@@ -320,13 +323,13 @@ export const useSimStore = create<SimState>((set, get) => {
     try {
       const b = ensureBackend();
       // Єдиний парсинг — у воркері (WASM): інформація + позиції вершин (Transferable). Кеш за вмістом файлу.
-      const key = modelKey(bytes, format, zUp);
+      const key = await modelKey(bytes, format, zUp);
       const cached = displayCache.get(key);
       const info = await b.loadGeometry(bytes.slice(0), { format, zUp, displayMesh: !cached });
       let display = cached;
       if (!display) {
         const positions = b.takeDisplayMesh();
-        // десктоп: нативний бекенд не віддає меш -> розбір three-лоадером (лише при завантаженні файлу)
+        // запасний шлях: бекенд не віддав меш -> розбір three-лоадером
         display = positions ? displayModelFromPositions(positions) : await loadDisplayModel(bytes.slice(0), format, zUp);
         cacheDisplay(key, display);
       }

@@ -213,6 +213,18 @@ pub async fn load_geometry_bytes(
     Ok(info)
 }
 
+/// Позиції вершин активної моделі для відображення: сирі байти (Float32 LE, `[x,y,z]` на вершину,
+/// 3 вершини на трикутник, одиниці моделі після `zUp`), без JSON. Парсинг уже виконано в Rust.
+#[tauri::command]
+pub fn take_display_mesh(store: State<'_, GeometryStore>) -> Result<tauri::ipc::Response, String> {
+    let g = store.0.lock().map_err(lock_err)?;
+    let Some(g) = g.as_ref() else {
+        return Err("геометрію не завантажено".into());
+    };
+    let bytes: &[u8] = bytemuck::cast_slice(&g.mesh.vertices);
+    Ok(tauri::ipc::Response::new(bytes.to_vec()))
+}
+
 /// Нативний діалог вибору STL/OBJ/GLB. `null`, якщо скасовано.
 #[tauri::command]
 pub async fn pick_geometry_file(app: AppHandle) -> Result<Option<String>, String> {

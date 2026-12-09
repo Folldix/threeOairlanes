@@ -24,6 +24,38 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return inv<T>(cmd, args);
 }
 
+export interface AvailableUpdate {
+  version: string;
+  notes?: string;
+  /** Завантажити, встановити та перезапустити застосунок. */
+  install(): Promise<void>;
+}
+
+/**
+ * Тихий чек оновлень (лише Tauri, лише release, де зареєстровано плагін). Будь-яка помилка
+ * (dev без плагіна, плейсхолдер pubkey, офлайн, немає релізу) -> `null` + `console.debug`.
+ */
+export async function checkForUpdate(): Promise<AvailableUpdate | null> {
+  if (!isTauri()) return null;
+  try {
+    const { check } = await import("@tauri-apps/plugin-updater");
+    const update = await check();
+    if (!update) return null;
+    return {
+      version: update.version,
+      ...(update.body ? { notes: update.body } : {}),
+      async install() {
+        await update.downloadAndInstall();
+        const { relaunch } = await import("@tauri-apps/plugin-process");
+        await relaunch();
+      },
+    };
+  } catch (e) {
+    console.debug("updater: пропущено", e);
+    return null;
+  }
+}
+
 /** Діалог «Зберегти як…» + запис `.aero` (з вбудованою моделлю, якщо вона завантажена). Повертає шлях або `null`. */
 export async function saveProjectWithDialog(caseDef: unknown, defaultName = "project.aero"): Promise<string | null> {
   const path = await invoke<string | null>("pick_project_save", { defaultName });

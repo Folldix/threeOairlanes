@@ -7,7 +7,7 @@
 ## Одноразове налаштування (вручну)
 
 1. Згенерувати ключ підпису оновлень (приватний ключ НЕ комітити):
-   `pnpm dlx @tauri-apps/cli@2 signer generate -w ~/.tauri/aerotunnel.key`
+   `pnpm tauri signer generate -w ~/.tauri/aerotunnel.key`
 2. Публічний ключ (вміст `.key.pub`) вставити в `apps/desktop/src-tauri/tauri.conf.json` -> `plugins.updater.pubkey`
    замість `REPLACE_WITH_PUBLIC_KEY_FROM_pnpm_tauri_signer_generate`. Workflow падає, поки там плейсхолдер.
 3. GitHub -> Settings -> Secrets and variables -> Actions:
@@ -26,13 +26,13 @@
 
 ## Локальна збірка
 
-`createUpdaterArtifacts: true` вимагає ключ: `TAURI_SIGNING_PRIVATE_KEY=... pnpm dlx @tauri-apps/cli@2 build` (з `apps/desktop/src-tauri`).
+`createUpdaterArtifacts: true` вимагає ключ: `TAURI_SIGNING_PRIVATE_KEY=... pnpm tauri build`.
 Іконки в `icons/` — заглушки (`icon.icns` зібрано з `icon.png`); замініть на фірмові через `tauri icon <png ≥1024>`.
 
 ## Оновлювач
 
 `tauri-plugin-updater` реєструється лише в release-збірках (у dev `pubkey` може бути плейсхолдером, і плагін не запускається).
-Capability `updater:default`. Виклик перевірки оновлень із фронтенду (`@tauri-apps/plugin-updater`) ще не додано в UI.
+Capability `updater:default`. Фронтенд при старті тихо перевіряє оновлення (`checkForUpdate`, динамічний імпорт `@tauri-apps/plugin-updater`) і показує банер `update-available` з кнопкою `update-install` (downloadAndInstall + relaunch через `plugin-process`). Права мінімальні: `updater:allow-check`, `updater:allow-download-and-install`, `process:allow-restart`; помилки (dev, офлайн) ігноруються.
 
 ## CSP
 

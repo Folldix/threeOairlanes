@@ -105,7 +105,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: apps/desktop/src-tauri
-          tauriScript: pnpm dlx @tauri-apps/cli@^2
+          tauriScript: pnpm tauri
           tagName: ${{ github.ref_name }}
           releaseName: "AeroTunnel ${{ github.ref_name }}"
           releaseBody: "Див. список змін у описі. Встановіть або оновіть застосунок з артефактів нижче."

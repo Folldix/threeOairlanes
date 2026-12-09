@@ -59,7 +59,10 @@ pub fn run() {
             // Updater лише в release: у dev `plugins.updater.pubkey` може бути плейсхолдером
             // (парсинг ключа при ініціалізації плагіна інакше валить запуск).
             #[cfg(all(not(debug_assertions), any(target_os = "macos", windows, target_os = "linux")))]
-            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                app.handle().plugin(tauri_plugin_process::init())?;
+            }
             let handle = app.handle().clone();
             let events: EventFn = Arc::new(move |e| {
                 let res = match e {
@@ -104,6 +107,7 @@ pub fn run() {
             commands::set_params,
             commands::set_slice,
             commands::dispose,
+            commands::take_display_mesh,
             commands::set_particles,
             commands::load_obstacle_mask,
             commands::get_gpu_info,

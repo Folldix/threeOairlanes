@@ -31,11 +31,11 @@ async function countBlueRed(page: Page): Promise<{ blue: number; red: number }> 
 
 test.describe("Етап 3, крок 3", () => {
   test.beforeEach(async ({ page }) => {
-    await requireWebGpu(page);
     page.on("pageerror", (e) => console.error("pageerror:", e.message));
   });
 
   test("знакова завихреність: синє й червоне по обидва боки сліду", async ({ page }) => {
+    await requireWebGpu(page);
     await openExample(page, "cylinder");
     await startLowRes(page);
     await page.getByTestId("particles-toggle").uncheck();
@@ -55,6 +55,7 @@ test.describe("Етап 3, крок 3", () => {
   });
 
   test("попередження TRT при великому U і ре-рендер без перезавантаження меша", async ({ page }) => {
+    await requireWebGpu(page);
     await page.addInitScript(() => {
       const w = window as unknown as { __bufData: number };
       w.__bufData = 0;
@@ -86,8 +87,10 @@ test.describe("Етап 3, крок 3", () => {
     await page.getByTestId("viewport").screenshot({ path: `${SHOTS}/trt-warning.png` });
   });
 
-  test("режим презентації: перемикач, клавіша P, світла тема", async ({ page }) => {
-    await openExample(page, "sphere");
+  test("режим презентації: перемикач, клавіша P, світла тема (без GPU)", async ({ page }) => {
+    await page.goto("/#/");
+    await page.getByTestId("start-example-sphere").click();
+    await expect(page.getByTestId("wizard")).toBeVisible();
     const root = page.locator("[data-presentation]").first();
     await expect(root).toHaveAttribute("data-presentation", "false");
     await expect(page.getByTestId("sidebar")).toBeVisible();

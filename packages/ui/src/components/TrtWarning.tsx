@@ -17,7 +17,11 @@ export function TrtWarning({ className }: { className?: string }) {
   const running = useSimStore((s) => s.status === "running" || s.status === "paused");
   // живі скаляри ядра точніші за прогноз, але запізнюються після зміни U -> беремо максимум
   const reCell = Math.max(live.reCell, running && scalars ? scalars.reCell : 0);
-  const risk = isTrtRisk(reCell) || (running && !!scalars?.trtRisk) || warnings.some((w) => /Re_cell|TRT/i.test(w));
+  // Попередження з init() застаріває при зміні U: враховуємо його лише поки немає живих скалярів ядра
+  // і прогноз за поточним планом не показує явно безпечного Re_cell.
+  const liveKnown = running && !!scalars;
+  const initRisk = !liveKnown && live.reCell >= 0.9 * RE_CELL_TRT_LIMIT && warnings.some((w) => /Re_cell|TRT/i.test(w));
+  const risk = isTrtRisk(reCell) || (running && !!scalars?.trtRisk) || initRisk;
   const mismatch = reMismatchRatio(live.re, live.reEffective) > RE_MISMATCH_TOL;
   if (!risk && !mismatch) return null;
   return (
