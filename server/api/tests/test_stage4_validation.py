@@ -36,14 +36,23 @@ PG_URL = os.getenv("TEST_POSTGRES_URL")
 @pytest.fixture(params=["memory", "sqlite", "postgres"] if PG_URL else ["memory", "sqlite"])
 def repo(request, tmp_path):
     if request.param == "memory":
-        return InMemoryRepository()
+        yield InMemoryRepository()
+        return
     if request.param == "sqlite":
         # A FILE database, not ":memory:": the in-memory variant uses StaticPool, i.e. ONE shared DBAPI connection, and an
         # unlocked read in another thread (Session.close() -> rollback) can roll back a concurrent transition's UPDATE
         # before its commit. That is a test-environment artefact (production = PostgreSQL, a connection per session),
         # but it would make a threaded end-to-end race test flaky. A file DB gives every thread its own connection.
-        return SqlRepository(f"sqlite+pysqlite:///{tmp_path / 'race.db'}")
-    return SqlRepository(PG_URL)
+        yield SqlRepository(f"sqlite+pysqlite:///{tmp_path / 'race.db'}")
+        return
+    # PostgreSQL is shared between tests: start from empty tables and release the pool afterwards.
+    from app.sql_repository import Base
+
+    r = SqlRepository(PG_URL)
+    Base.metadata.drop_all(r.engine)
+    Base.metadata.create_all(r.engine)
+    yield r
+    r.engine.dispose()
 
 
 class RecordingBus(InMemoryEventBus):

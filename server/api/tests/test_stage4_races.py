@@ -23,10 +23,19 @@ PG_URL = os.getenv("TEST_POSTGRES_URL")  # e.g. postgresql+psycopg://user:pw@loc
 @pytest.fixture(params=["memory", "sqlite"] + (["postgres"] if PG_URL else []))
 def repo(request):
     if request.param == "memory":
-        return InMemoryRepository()
+        yield InMemoryRepository()
+        return
     if request.param == "sqlite":
-        return SqlRepository("sqlite+pysqlite:///:memory:")
-    return SqlRepository(PG_URL)
+        yield SqlRepository("sqlite+pysqlite:///:memory:")
+        return
+    # PostgreSQL is shared between tests: start from empty tables and release the pool afterwards.
+    from app.sql_repository import Base
+
+    r = SqlRepository(PG_URL)
+    Base.metadata.drop_all(r.engine)
+    Base.metadata.create_all(r.engine)
+    yield r
+    r.engine.dispose()
 
 
 def _run(repo, status=RunStatus.solving, age_min=0.0, created_min=None, user="u"):
