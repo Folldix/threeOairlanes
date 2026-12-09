@@ -173,7 +173,7 @@ sequenceDiagram
 | Детекція збоїв | `poll_stats` повертає `Err(NonFinite{step,cells})` (NaN/Inf у силах або в полі), `Err(Diverged{step,cells})`; `check_alive()` повертає `DeviceLost`/`Gpu` |
 | $Re_{cell}$ і ризик TRT | `re_cell = |u_in| / nu_lattice`; `trt_risk = re_cell > RE_CELL_TRT_RISK (7.0)` або є комірки з локальним $|u|/\nu > 7$ (`risk_u2` у шейдері); у `Config3D` є попередження «Re_cell = … > 7: ризик нестійкості/осциляцій TRT» |
 
-Коефіцієнти: $C_d = F\cdot d / (\tfrac12 u^2 A_{ref})$, де $d$, $l$, $s$ — вітрові осі; для кутів $\alpha$, $\beta$ див. розділ 7. Дзеркальна реалізація в TS (`packages/domain/src/coefficients.ts`: `windAxes`, `windAxisCoefficients`) покрита юніт-тестами домену; у ядрі коефіцієнти рахуються в `poll_stats`.
+Коефіцієнти: $C_d = F\cdot d / (\tfrac12 u^2 A_{ref})$, де $d$, $l$, $s$ — вітрові осі; для кутів $\alpha$, $\beta$ див. розділ 6. Дзеркальна реалізація в TS (`packages/domain/src/coefficients.ts`: `windAxes`, `windAxisCoefficients`) покрита юніт-тестами домену; у ядрі коефіцієнти рахуються в `poll_stats`.
 
 ## 5. Життєвий цикл серверної задачі
 

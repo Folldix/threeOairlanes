@@ -7,6 +7,18 @@
 `crates/` (solver-core, geometry, solver-wasm) · `apps/web`, `apps/desktop/src-tauri` · `packages/` (domain, solver-backend, render, api-client, ui) · `server/` (api, worker) · `validation/` (еталонні кейси) · `e2e/` (Playwright) · `docs/`.
 Докладно — [docs/architecture.md](docs/architecture.md); інструкції для агентів і інваріанти — [CLAUDE.md](CLAUDE.md).
 
+## Локальний стенд однією командою
+
+Потрібні Docker (запущений), Node 24 + pnpm, Rust + wasm-pack. Потім:
+
+```bash
+pnpm stack                    # server/.env з прикладу, образи OpenFOAM/ParaView, docker compose up -d --build, WASM, веб на :5173
+pnpm stack -- --server-only   # лише серверний стек (http://localhost:8080 через Caddy)
+pnpm stack -- --down          # зупинити серверний стек (томи зберігаються)
+```
+
+Перший запуск тягне образ OpenFOAM (кілька ГБ). `server/.env`, створений з `.env.example`, має тестові паролі — лише для локальної роботи.
+
 ## Швидкий старт
 
 ```bash
@@ -19,8 +31,8 @@ pnpm --filter @aero-tunnel/domain test
 pnpm lint && pnpm typecheck
 pnpm e2e               # Playwright
 
-# сервер (потрібен server/.env із паролями, див. server/docker-compose.yml)
-docker compose -f server/docker-compose.yml up -d
+# сервер вручну: cp server/.env.example server/.env; docker compose -f server/docker-compose.yml --profile images build paraview
+docker compose -f server/docker-compose.yml up -d --build
 server/api/.venv/Scripts/python -m pytest server/api/tests validation/tests   # Windows; на Linux/macOS: .venv/bin/python
 ```
 

@@ -32,7 +32,7 @@
 ## Оновлювач
 
 `tauri-plugin-updater` реєструється лише в release-збірках (у dev `pubkey` може бути плейсхолдером, і плагін не запускається).
-Capability `updater:default`. Фронтенд при старті тихо перевіряє оновлення (`checkForUpdate`, динамічний імпорт `@tauri-apps/plugin-updater`) і показує банер `update-available` з кнопкою `update-install` (downloadAndInstall + relaunch через `plugin-process`). Права мінімальні: `updater:allow-check`, `updater:allow-download-and-install`, `process:allow-restart`; помилки (dev, офлайн) ігноруються.
+Фронтенд при старті тихо перевіряє оновлення (`checkForUpdate`, динамічний імпорт `@tauri-apps/plugin-updater`) і показує банер `update-available` з кнопкою `update-install` (downloadAndInstall + relaunch через `plugin-process`). Права мінімальні: `updater:allow-check`, `updater:allow-download-and-install`, `process:allow-restart`; помилки (dev, офлайн) ігноруються.
 
 ## CSP
 
