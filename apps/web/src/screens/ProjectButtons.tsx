@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { CaseCreate } from "@aero-tunnel/api-client/types";
+import { parseCaseCreate } from "@aero-tunnel/domain";
 import { Button, useSimStore } from "@aero-tunnel/ui";
 import { openProjectWithDialog, saveProjectWithDialog } from "@aero-tunnel/solver-backend";
 
@@ -17,7 +17,9 @@ export function ProjectButtons() {
         onClick={run(async () => {
           const p = await openProjectWithDialog();
           if (!p) return null;
-          useSimStore.getState().setCase(() => p.case as CaseCreate);
+          const c = parseCaseCreate(p.case);
+          if (!c) return "Файл .aero містить некоректний кейс — його не відкрито.";
+          useSimStore.getState().setCase(() => c);
           return p.geometryWarning ?? (p.geometry ? `Відкрито (модель ${p.geometry.name} відновлено в ядрі)` : "Відкрито");
         })}
       >

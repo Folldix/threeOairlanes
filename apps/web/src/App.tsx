@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import type { CaseCreate } from "@aero-tunnel/api-client/types";
-import { parseDesktopDeepLink } from "@aero-tunnel/domain";
+import { parseCaseCreate, parseDesktopDeepLink } from "@aero-tunnel/domain";
 import { checkForUpdate, isTauri, onDeepLink, type AvailableUpdate } from "@aero-tunnel/solver-backend";
 import { AccuracyBadge, Button, cx, usePresentationHotkey, usePresentationStore, useSimStore, useThemeStore } from "@aero-tunnel/ui";
 import { ROUTES, navigate, useRoute, type Route } from "./router";
@@ -50,7 +49,12 @@ export function App() {
     let stopped = false;
     void onDeepLink((p) => {
       if (p.kind === "inline") {
-        const c = parseDesktopDeepLink(p.url) ?? (p.case as CaseCreate);
+        // Посилання може сформувати будь-який сайт: кейс перевіряється структурно перед передачею в store.
+        const c = parseDesktopDeepLink(p.url) ?? parseCaseCreate(p.case);
+        if (!c) {
+          setLinkNote("Посилання aerotunnel:// містить некоректний кейс — його не відкрито.");
+          return;
+        }
         useSimStore.getState().setCase(() => c);
         setLinkNote(null);
         navigate("/editor");

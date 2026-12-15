@@ -4,7 +4,7 @@ import {
   type ModelSpec,
 } from "@aero-tunnel/render";
 import { sliceNormalSize, sliceToFloat32, type SliceAxis, type SliceField } from "@aero-tunnel/solver-backend";
-import type { ObstaclePlan } from "@aero-tunnel/domain";
+import { LBM_MAX_ANGLE_DEG, type ObstaclePlan } from "@aero-tunnel/domain";
 import { fieldScaleFor, liveMetrics, useSimStore, type LocalModel } from "../store";
 import { useThemeStore } from "../theme";
 import { registerPrimaryViewport, useViewStore } from "../viewRegistry";
@@ -77,7 +77,7 @@ export function ViewportCanvas() {
   const modelSpec = useModelSpec();
 
   useEffect(() => {
-    const v = new WindTunnelViewport(ref.current!, { theme: useThemeStore.getState().theme });
+    const v = new WindTunnelViewport(ref.current!, { theme: useThemeStore.getState().theme, maxAngleDeg: LBM_MAX_ANGLE_DEG });
     vp.current = v;
     registerPrimaryViewport(v);
     const st = useSimStore.getState();

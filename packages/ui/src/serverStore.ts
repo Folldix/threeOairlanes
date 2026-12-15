@@ -64,11 +64,15 @@ export interface ServerState extends Persisted {
   submit(): Promise<void>;
   cancel(id: string): Promise<void>;
   loadResult(id: string): Promise<void>;
+  /** Ручне оновлення стану задачі з REST (і перепідключення WebSocket, якщо задача ще активна). */
+  refresh(id: string): Promise<void>;
   remove(id: string): void;
 }
 
 const sockets = new Map<string, () => void>();
 let clientCache: { key: string; c: ApiClient } | null = null;
+/** Перепідключення WebSocket активної задачі: затримки (мс) між спробами. */
+const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000, 20000];
 
 function describe(e: unknown): string {
   if (e instanceof ApiError) {
@@ -113,15 +117,38 @@ export const useServerStore = create<ServerState>((set, get) => {
     }
   }
 
-  function connect(id: string): void {
+  /**
+   * Підписка на події задачі. Якщо з'єднання обірвалось, а задача ще не завершена, перепідключаємось
+   * із наростаючою затримкою (сервер на кожне підключення надсилає знімок стану, тож пропущені події не губляться).
+   */
+  function connect(id: string, attempt = 0): void {
     sockets.get(id)?.();
-    sockets.set(
-      id,
-      subscribeRun(toWsUrl(get().baseUrl), id, {
-        onEvent,
-        onError: () => set({ message: { kind: "error", text: "WebSocket: помилка з'єднання (стан можна оновити вручну)." } }),
-      }),
-    );
+    let closedByUs = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const close = subscribeRun(toWsUrl(get().baseUrl), id, {
+      onEvent: (e) => {
+        attempt = 0;
+        onEvent(e);
+      },
+      onClose: () => {
+        const run = get().runs.find((r) => r.id === id);
+        if (closedByUs || !run || isTerminal(run.status) || sockets.get(id) !== stop) return;
+        const delay = RECONNECT_DELAYS_MS[attempt];
+        if (delay === undefined) {
+          set({ message: { kind: "error", text: "WebSocket: з'єднання втрачено. Натисніть «Оновити стан», щоб перевірити задачу." } });
+          return;
+        }
+        timer = setTimeout(() => {
+          if (sockets.get(id) === stop) connect(id, attempt + 1);
+        }, delay);
+      },
+    });
+    const stop = (): void => {
+      closedByUs = true;
+      if (timer) clearTimeout(timer);
+      close();
+    };
+    sockets.set(id, stop);
   }
 
   return {
@@ -193,6 +220,21 @@ export const useServerStore = create<ServerState>((set, get) => {
       try {
         const result = await client().getRunResult(id);
         patchRun(id, (x) => ({ ...x, result }));
+      } catch (e) {
+        set({ message: { kind: "error", text: describe(e) } });
+      }
+    },
+
+    async refresh(id) {
+      try {
+        const r = await client().getRun(id);
+        patchRun(id, (x) => ({
+          ...x, status: r.status ?? x.status, stage: r.stage ?? x.stage, progress: r.progress ?? x.progress, step: r.step ?? x.step,
+          error: r.error ?? x.error,
+        }));
+        set({ message: null });
+        if (r.status === "done") await get().loadResult(id);
+        else if (r.status && !isTerminal(r.status)) connect(id);
       } catch (e) {
         set({ message: { kind: "error", text: describe(e) } });
       }

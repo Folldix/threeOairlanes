@@ -16,6 +16,7 @@ const STEPS = [
 ] as const;
 
 const fmt = (v: number | undefined, d: number): string => (v === undefined || !Number.isFinite(v) ? "—" : v.toFixed(d));
+const kindLimit = (k: "wasm" | "tauri" | undefined): string => (k === "tauri" ? "відеопам'яті" : "браузера");
 const group = (n: number): string => n.toLocaleString("en-US").replace(/,/g, " ");
 
 export function IssueList({ issues }: { issues: Issue[] }) {
@@ -208,7 +209,7 @@ function StepGrid() {
   const ext = caseExtents(caseDef, model ? meshInfoFromGeometry(model.info, model.lengthM).info : null);
   const evals = ext ? evaluatePresets(ext, caps?.maxCells ?? null, tunnel, { particles: planPreview.config.particleCount }) : [];
   const current = evals.find((e) => e.preset.id === preset);
-  const anyBlocked = evals.some((e) => e.blocked);
+  const blockedLabels = evals.filter((e) => e.blocked).map((e) => `«${e.preset.label}»`);
   const mem = planPreview.memory;
   return (
     <div className="flex flex-col gap-2">
@@ -238,7 +239,11 @@ function StepGrid() {
           );
         })}
       </div>
-      {anyBlocked && <DesktopHint reason={`Пресети «Висока»/«Дуже висока» перевищують ліміт браузера (${caps?.maxCells ? group(caps.maxCells) + " комірок" : "—"}).`} />}
+      {blockedLabels.length > 0 && (
+        <DesktopHint
+          reason={`${blockedLabels.length === 1 ? "Пресет" : "Пресети"} ${blockedLabels.join(", ")} ${blockedLabels.length === 1 ? "перевищує" : "перевищують"} ліміт ${kindLimit(caps?.kind)} (${caps?.maxCells ? group(caps.maxCells) + " комірок" : "—"}).`}
+        />
+      )}
       <Stat label="Сітка" value={`${caseDef.domain.nx}×${caseDef.domain.ny}×${caseDef.domain.nz}`} testId="grid-dims" />
       <Stat label="Комірок" value={group(mem.cells)} testId="grid-cells" />
       <Stat label="VRAM (оцінка)" value={formatBytes(mem.totalBytes)} testId="vram-estimate" />
@@ -318,6 +323,16 @@ export function Wizard() {
   );
 }
 
+/** Що робити користувачу при типових помилках ядра (код помилки лишається в `data-kind`). */
+const ERROR_HINT: Partial<Record<string, string>> = {
+  NonFinite: "Розрахунок розійшовся (NaN). Натисніть «Скинути», зменште швидкість або оберіть щільнішу сітку.",
+  Diverged: "Розрахунок нестійкий. Натисніть «Скинути», зменште швидкість або оберіть щільнішу сітку.",
+  DeviceLost: "GPU-пристрій втрачено (драйвер або сплячий режим). Перезавантажте сторінку.",
+  OutOfMemory: "Не вистачає відеопам'яті. Оберіть нижчу роздільність сітки або десктопну версію.",
+  WebGpuUnavailable: "Потрібен браузер із WebGPU (Chrome/Edge 113+) або десктопна версія.",
+  AdapterUnavailable: "GPU-адаптер недоступний. Потрібен браузер із WebGPU або десктопна версія.",
+};
+
 const STATUS_LABEL: Record<string, string> = {
   idle: "Очікування",
   initializing: "Ініціалізація GPU…",
@@ -351,8 +366,8 @@ export function RunControls() {
         {needsInit && status !== "idle" ? " · параметри змінено — потрібен перезапуск ядра (Скинути)" : ""}
       </span>
       {error && (
-        <span role="alert" data-testid="run-error" data-kind={error.kind} className="max-w-md truncate text-xs text-danger" title={error.message}>
-          {error.kind}: {error.message}
+        <span role="alert" data-testid="run-error" data-kind={error.kind} className="max-w-md truncate text-xs text-danger" title={`${error.kind}: ${error.message}`}>
+          {ERROR_HINT[error.kind] ?? `${error.kind}: ${error.message}`}
         </span>
       )}
     </div>

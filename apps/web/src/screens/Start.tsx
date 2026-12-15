@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { EXAMPLES, type ExampleId } from "@aero-tunnel/domain";
 import { Alert, Button, useSimStore } from "@aero-tunnel/ui";
 import { navigate } from "../router";
@@ -19,10 +19,24 @@ export function StartScreen() {
   const probe = useSimStore((s) => s.probe);
   useEffect(() => probe(), [probe]);
   const ok = kind === "tauri" || webgpu;
+  /** Що саме завантажується (id прикладу або ім'я файлу): поки триває, кнопки вимкнено й видно прогрес. */
+  const [loading, setLoading] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const open = async (id: ExampleId) => {
-    await loadExample(id);
-    navigate("/editor");
+  /** Переходимо в редактор лише після успішного завантаження; нову помилку завантаження показуємо тут же. */
+  const load = async (what: string, fn: () => Promise<void>) => {
+    if (loading) return;
+    setLoading(what);
+    setLoadError(null);
+    const before = useSimStore.getState().error;
+    try {
+      await fn();
+    } finally {
+      setLoading(null);
+    }
+    const after = useSimStore.getState().error;
+    if (after && after !== before) setLoadError(after.message);
+    else navigate("/editor");
   };
 
   return (
@@ -49,16 +63,19 @@ export function StartScreen() {
         )}
       </div>
 
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Приклади">
+      {loadError && <Alert kind="error" testId="start-error">{loadError}</Alert>}
+
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Приклади" aria-busy={loading !== null}>
         {EXAMPLES.map((e) => (
           <button
             key={e.id}
             type="button"
             data-testid={`start-example-${e.id}`}
-            onClick={() => void open(e.id)}
-            className="flex flex-col gap-1 rounded-lg border border-line bg-panel p-4 text-left transition-colors hover:border-accent-hover"
+            disabled={loading !== null}
+            onClick={() => void load(e.id, () => loadExample(e.id))}
+            className="flex flex-col gap-1 rounded-lg border border-line bg-panel p-4 text-left transition-colors hover:border-accent-hover disabled:cursor-wait disabled:opacity-60"
           >
-            <span className="text-lg font-medium">{e.title}</span>
+            <span className="text-lg font-medium">{loading === e.id ? `${e.title} · завантаження…` : e.title}</span>
             <span className="text-xs text-muted">{BLURB[e.id]}</span>
             <span className="tabular mt-2 text-xs">Re = {e.re}</span>
             {e.referenceCd && <span className="text-xs text-muted">{e.referenceCd}</span>}
@@ -76,10 +93,13 @@ export function StartScreen() {
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
-              if (f) void f.arrayBuffer().then((b) => loadModelFile(f.name, b)).then(() => navigate("/editor"));
+              if (f) void load(f.name, async () => loadModelFile(f.name, await f.arrayBuffer()));
             }}
+            disabled={loading !== null}
           />
-          <span className="rounded-md border border-line bg-raise px-3 py-1.5 text-sm font-medium hover:brightness-110">Завантажити власну модель…</span>
+          <span className="rounded-md border border-line bg-raise px-3 py-1.5 text-sm font-medium hover:brightness-110">
+            {loading && !EXAMPLES.some((x) => x.id === loading) ? `Обробка ${loading}…` : "Завантажити власну модель…"}
+          </span>
         </label>
         <Button variant="ghost" onClick={() => navigate("/editor")}>Відкрити редактор</Button>
         <Button variant="ghost" onClick={() => navigate("/server")}>Серверні задачі</Button>

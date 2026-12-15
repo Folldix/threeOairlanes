@@ -1,5 +1,5 @@
 import * as Slider from "@radix-ui/react-slider";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 export const cx = (...a: (string | false | null | undefined)[]): string => a.filter(Boolean).join(" ");
 const TABULAR = { fontVariantNumeric: "tabular-nums" } as const;
@@ -47,6 +47,12 @@ export function Stat({ label, value, unit, testId }: { label: string; value: str
   );
 }
 
+/**
+ * Числове поле з чернеткою: поки користувач друкує, текст поля не перезаписується значенням зі store,
+ * а `onChange` викликається лише для коректних чисел у межах `[min, max]`. Без цього проміжні значення
+ * («0», «0.0» під час набору «0.03») відкидалися перевіркою й поле поверталося до старого числа
+ * (набране «0.03» перетворювалося на «0.0503»). Enter/втрата фокусу показують фактичне значення.
+ */
 export function NumberField({
   label, value, onChange, unit, step, min, max, integer, testId, disabled,
 }: {
@@ -61,6 +67,9 @@ export function NumberField({
   testId?: string;
   disabled?: boolean;
 }) {
+  const shown = Number.isFinite(value) ? String(value) : "";
+  const [draft, setDraft] = useState<string | null>(null);
+  const accept = (v: number): boolean => Number.isFinite(v) && (min === undefined || v >= min) && (max === undefined || v <= max);
   return (
     <label className="flex items-center justify-between gap-2 text-xs text-muted">
       <span>{label}</span>
@@ -68,16 +77,28 @@ export function NumberField({
         <input
           data-testid={testId}
           type="number"
+          inputMode={integer ? "numeric" : "decimal"}
           disabled={disabled}
-          value={Number.isFinite(value) ? value : ""}
+          value={draft ?? shown}
           step={step ?? (integer ? 1 : "any")}
           min={min}
           max={max}
+          aria-invalid={draft !== null && !accept(Number(draft)) ? true : undefined}
           onChange={(e) => {
-            const v = e.target.valueAsNumber;
-            if (Number.isFinite(v)) onChange(integer ? Math.round(v) : v);
+            setDraft(e.target.value);
+            const raw = e.target.valueAsNumber;
+            const v = integer ? Math.round(raw) : raw;
+            if (accept(v) && v !== value) onChange(v);
           }}
-          className="w-24 rounded border border-line bg-raise px-2 py-1 text-right font-mono text-sm text-fg disabled:opacity-50"
+          onBlur={() => setDraft(null)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") setDraft(null);
+            else if (e.key === "Escape") {
+              setDraft(null);
+              e.currentTarget.blur();
+            }
+          }}
+          className="w-24 rounded border border-line bg-raise px-2 py-1 text-right font-mono text-sm text-fg disabled:opacity-50 aria-[invalid=true]:border-red-600"
           style={TABULAR}
         />
         {unit ? <span className="w-8 text-muted">{unit}</span> : null}

@@ -11,6 +11,7 @@ import {
   exampleById,
   guessModelLengthM,
   hasErrors,
+  lbmAnglesSupported,
   latticeReynolds,
   latticeVelocity,
   cellReynolds,
@@ -157,6 +158,8 @@ let lastSlice: SliceFrame | null = null;
 let lastParticles: ParticleFrame | null = null;
 let modelSeq = 0;
 let runSeq = 0;
+/** Бекенд, для якого вже спрацювала автозупинка за `max_steps` (до наступного init/reset). */
+let autoStoppedFor: SolverBackend | null = null;
 
 const hasWebGpu = (): boolean => typeof navigator !== "undefined" && "gpu" in navigator;
 const prefersReducedMotion = (): boolean =>
@@ -210,14 +213,14 @@ function midIndex(req: Pick<SliceRequest, "axis">, d: { nx: number; ny: number; 
 }
 
 export const useSimStore = create<SimState>((set, get) => {
-  function computePlan(c: CaseCreate, model: LocalModel | null, caps: BackendCapabilities | null): SolverPlan {
-    return caseToSolverPlan(c, { mesh: meshInfoOf(model), maxCells: caps?.maxCells ?? null, zUp: model?.zUp ?? false });
+  function computePlan(c: CaseCreate, model: LocalModel | null, caps: BackendCapabilities | null, tunnel: TunnelOptions): SolverPlan {
+    return caseToSolverPlan(c, { mesh: meshInfoOf(model), maxCells: caps?.maxCells ?? null, zUp: model?.zUp ?? false, tunnel });
   }
 
   /** Перерахунок попереднього плану після будь-якої зміни; `needsInit` — якщо зміна не «жива». */
   function refresh(patch: Partial<SimState>, needsInit = true): void {
     const s = { ...get(), ...patch };
-    const planPreview = computePlan(s.caseDef, s.model, s.caps);
+    const planPreview = computePlan(s.caseDef, s.model, s.caps, s.tunnel);
     const d = s.caseDef.domain;
     // індекс зрізу має лишатись у межах нових розмірів
     const max = sliceNormalSize(s.sliceReq.axis, d) - 1;
@@ -242,7 +245,10 @@ export const useSimStore = create<SimState>((set, get) => {
       }
       set({ scalars, history });
       const max = get().caseDef.solver?.max_steps;
-      if (max && scalars.step >= max && get().status === "running") {
+      // Автозупинка один раз: статус "paused" приходить із воркера асинхронно, а скаляри можуть
+      // встигнути прийти ще кілька разів — без прапорця прогін зберігся б у порівняння повторно.
+      if (max && scalars.step >= max && get().status === "running" && autoStoppedFor !== b) {
+        autoStoppedFor = b;
         b.pause();
         get().saveRun();
       }
@@ -306,6 +312,7 @@ export const useSimStore = create<SimState>((set, get) => {
         b.setParticles({ enabled: get().particlesEnabled });
         const info = await b.init({ config: plan.config, obstacle: plan.obstacle });
         if (backend !== b) return false;
+        autoStoppedFor = null;
         set({ plan, needsInit: false, memoryBytes: info.memoryBytes, warnings: info.warnings ?? [] });
         return true;
       } catch (e) {
@@ -318,7 +325,8 @@ export const useSimStore = create<SimState>((set, get) => {
     return initPromise;
   }
 
-  async function installModel(name: string, bytes: ArrayBuffer, format: ModelFormat, zUp: boolean, lengthM?: number): Promise<void> {
+  /** Розбирає модель у воркері й робить її поточною; `false` — помилку вже записано в `error`. */
+  async function installModel(name: string, bytes: ArrayBuffer, format: ModelFormat, zUp: boolean, lengthM?: number): Promise<boolean> {
     set({ geometryBusy: true, error: null });
     try {
       const b = ensureBackend();
@@ -343,8 +351,10 @@ export const useSimStore = create<SimState>((set, get) => {
       const prev = get().caseDef;
       c.flow = { ...prev.flow };
       refresh({ model, caseDef: { ...c, solver: prev.solver ?? c.solver } });
+      return true;
     } catch (e) {
       set({ error: parseSolverError(e) });
+      return false;
     } finally {
       set({ geometryBusy: false });
     }
@@ -353,7 +363,7 @@ export const useSimStore = create<SimState>((set, get) => {
   const initialCase = defaultCase();
   const initialSlice: SliceRequest = { axis: "xy", index: Math.floor(initialCase.domain.nz / 2), field: "speed" };
   const reduced = prefersReducedMotion();
-  const initialPlan = computePlan(initialCase, null, null);
+  const initialPlan = computePlan(initialCase, null, null, DEFAULT_TUNNEL);
 
   return {
     caseDef: initialCase,
@@ -405,13 +415,12 @@ export const useSimStore = create<SimState>((set, get) => {
 
     async loadExample(id) {
       const def = exampleById(id);
-      const flow = get().caseDef.flow;
       if (def.file) {
         try {
           const res = await fetch(def.file);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const bytes = await res.arrayBuffer();
-          await installModel(def.title, bytes, "stl", false, def.lengthM);
+          if (!(await installModel(def.title, bytes, "stl", false, def.lengthM))) return;
           const c = get().caseDef;
           // Re прикладу -> швидкість
           refresh({ caseDef: { ...c, name: `${def.title}, Re≈${def.re}`, flow: { ...c.flow, inlet_velocity: (def.re * c.flow.kinematic_viscosity) / c.reference.length, angle_of_attack_deg: 0, sideslip_deg: 0 } } });
@@ -425,7 +434,6 @@ export const useSimStore = create<SimState>((set, get) => {
       // preset застосовуємо до нового кейсу
       const ext = caseExtents(c, null)!;
       const planned = regrid(c, ext, presetById(get().preset).cellsPerLength, get().tunnel);
-      void flow;
       geometryLoadedFor = null;
       backend?.releaseGeometry();
       refresh({ model: null, caseDef: planned, notices: [] });
@@ -483,7 +491,9 @@ export const useSimStore = create<SimState>((set, get) => {
     setAngles(alphaDeg, betaDeg) {
       const { caseDef, plan, needsInit, status } = get();
       const next = { ...caseDef, flow: { ...caseDef.flow, angle_of_attack_deg: alphaDeg, sideslip_deg: betaDeg } };
-      const live = plan && backend && !needsInit && status !== "error";
+      // Кути поза межами ядра не відправляємо «наживо» (ядро відхилило б їх, а UI показував би інший кут):
+      // план отримає блокуючу помилку з поясненням.
+      const live = plan && backend && !needsInit && status !== "error" && lbmAnglesSupported(alphaDeg, betaDeg);
       const needsFreestream = (alphaDeg !== 0 || betaDeg !== 0) && plan?.config.wallBoundary !== "freestream";
       if (live && !needsFreestream) {
         backend?.setAngles(alphaDeg, betaDeg);
@@ -511,6 +521,7 @@ export const useSimStore = create<SimState>((set, get) => {
       } else {
         backend.pause();
         backend.reset();
+        autoStoppedFor = null;
         set({ scalars: null, history: [] });
       }
     },

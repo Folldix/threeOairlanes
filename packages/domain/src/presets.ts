@@ -47,15 +47,25 @@ export interface GridPlan {
   cells: number;
 }
 
-/** Положення центру моделі в домені: єдина конвенція для примітивів і мешів. */
-export function defaultModelCenter(d: { size_x: number; size_y: number; size_z: number }): [number, number, number] {
-  const total = DEFAULT_TUNNEL.upstream + 1 + DEFAULT_TUNNEL.downstream;
-  return [d.size_x * ((DEFAULT_TUNNEL.upstream + 0.5) / total), d.size_y / 2, d.size_z / 2];
+/**
+ * Положення центру моделі в домені: єдина конвенція для примітивів і мешів.
+ * По X — пропорційно до налаштувань труби (`upstream : 1 : downstream`), тож для домену з `planGrid`
+ * відстань «вхід -> передній край моделі» дорівнює `upstream · L`. Пропорція (а не абсолютна відстань)
+ * гарантує, що модель лишається всередині домену й для кейсів, збудованих з іншими налаштуваннями
+ * (deep link, файл `.aero`).
+ */
+export function defaultModelCenter(
+  d: { size_x: number; size_y: number; size_z: number },
+  tunnel: Pick<TunnelOptions, "upstream" | "downstream"> = DEFAULT_TUNNEL,
+): [number, number, number] {
+  const up = Number.isFinite(tunnel.upstream) && tunnel.upstream > 0 ? tunnel.upstream : DEFAULT_TUNNEL.upstream;
+  const down = Number.isFinite(tunnel.downstream) && tunnel.downstream > 0 ? tunnel.downstream : DEFAULT_TUNNEL.downstream;
+  return [d.size_x * ((up + 0.5) / (up + 1 + down)), d.size_y / 2, d.size_z / 2];
 }
 
 /**
  * Домен із кубічними комірками: розміри кратні dx = L / cellsPerLength.
- * Центр моделі — за `defaultModelCenter` (upstream:downstream = 3:8).
+ * Центр моделі — за `defaultModelCenter` з тими самими `tunnel` (типово upstream:downstream = 3:8).
  */
 export function planGrid(model: ModelExtents, cellsPerLength: number, tunnel: TunnelOptions = DEFAULT_TUNNEL): GridPlan {
   const L = model.x;
@@ -101,7 +111,7 @@ export function evaluatePresets(
       plan,
       memory,
       blocked,
-      ...(blocked ? { reason: `${plan.cells.toLocaleString("en-US")} комірок > ліміт браузера ${maxCells!.toLocaleString("en-US")}` } : {}),
+      ...(blocked ? { reason: `${plan.cells.toLocaleString("en-US")} комірок > ліміт пристрою ${maxCells!.toLocaleString("en-US")}` } : {}),
     };
   });
 }

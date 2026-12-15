@@ -87,7 +87,11 @@ export function ResultViewport({ view, sync, onReady, testId }: {
     }
     let cancelled = false;
     void fetch(cp.url)
-      .then((r) => r.arrayBuffer())
+      .then((r) => {
+        // підписане посилання могло прострочитись (403) — не намагаємось розбирати XML-помилку як GLB
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.arrayBuffer();
+      })
       .then((b) => loadCpSurface(b, cp.unitScale))
       .then((surf) => {
         if (!cancelled) v.setCpSurface(surf.mesh);

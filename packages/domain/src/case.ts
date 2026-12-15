@@ -26,7 +26,13 @@ export const DEFAULT_U_LAT = 0.05;
 /** Розумна межа пам'яті GPU для вебу (орієнтир, попередження). */
 export const WEB_MEMORY_WARN_BYTES = 2 * 1024 ** 3;
 export const DEFAULT_PARTICLES = 30000;
+/** Межа кутів α, β у контракті `Case` (сервер OpenFOAM приймає ±90°). */
 export const MAX_ANGLE_DEG = 90;
+/**
+ * Межа кутів α, β локального ядра LBM (`validate_angles` у `crates/solver-core/src/config3d.rs`):
+ * поворот вектора входу при «дальньому полі» на стінках стабільний лише до ±60°.
+ */
+export const LBM_MAX_ANGLE_DEG = 60;
 export const AIR_NU = 1.516e-5;
 export const AIR_RHO = 1.204;
 /** Фіктивний id для локальної моделі до завантаження на сервер. */
@@ -179,11 +185,14 @@ export function caseExtents(c: CaseCreate, mesh?: MeshModelInfo | null): ModelEx
   return mesh ? { x: mesh.sizeM[0], y: mesh.sizeM[1], z: mesh.sizeM[2] } : null;
 }
 
-/** Центр моделі, м (явний `center` примітива або конвенція `defaultModelCenter`). */
-export function modelCenter(c: CaseCreate): [number, number, number] {
+/**
+ * Центр моделі, м (явний `center` примітива або конвенція `defaultModelCenter`).
+ * `tunnel` — налаштування труби, з якими будувався домен (відстань до входу/виходу в L).
+ */
+export function modelCenter(c: CaseCreate, tunnel: TunnelOptions = DEFAULT_TUNNEL): [number, number, number] {
   const g = c.geometry;
   if (g.kind !== "mesh" && g.center) return [g.center[0], g.center[1], g.center[2]];
-  return defaultModelCenter(c.domain);
+  return defaultModelCenter(c.domain, tunnel);
 }
 
 const isPos = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
@@ -195,6 +204,8 @@ export interface ValidateOptions {
   maxCells?: number | null;
   wallBoundary?: WallBoundary;
   particleCount?: number;
+  /** Налаштування труби (положення моделі по X); типово `DEFAULT_TUNNEL`. */
+  tunnel?: TunnelOptions;
 }
 
 /** Структурна валідація Case з людськими повідомленнями (мова UI — українська). */
@@ -244,7 +255,7 @@ export function validateCase(c: CaseCreate, opts: ValidateOptions = {}): Issue[]
     if (!isPos(g.diameter)) err("geometry.diameter", "Діаметр має бути > 0.");
     else if (Number.isFinite(dxm)) {
       const r = g.diameter / 2;
-      const [cx, cy, cz] = modelCenter(c);
+      const [cx, cy, cz] = modelCenter(c, opts.tunnel);
       if (g.diameter / dxm < 8) warn("geometry.diameter", `Лише ${(g.diameter / dxm).toFixed(1)} комірок на діаметр — замало (рекомендовано ≥ 16).`);
       if (cx - r <= dxm || cx + r >= d.size_x - dxm) err("geometry.center", "Модель торкається вхідної/вихідної межі домену по X.");
       if (cy - r < 0 || cy + r > d.size_y) err("geometry.center", "Модель виходить за межі домену по Y.");
@@ -258,7 +269,7 @@ export function validateCase(c: CaseCreate, opts: ValidateOptions = {}): Issue[]
     else {
       if (!m.closed) warn("geometry", `Модель не замкнена (відкритих ребер: ${m.openEdges}, неманіфолдних: ${m.nonManifoldEdges}): вокселізація може дати хибні результати.`);
       if (Number.isFinite(dxm)) {
-        const [cx, cy, cz] = modelCenter(c);
+        const [cx, cy, cz] = modelCenter(c, opts.tunnel);
         const [sx, sy, sz] = m.sizeM;
         if (cx - sx / 2 <= dxm || cx + sx / 2 >= d.size_x - dxm) err("geometry.center", "Модель торкається вхідної/вихідної межі домену по X.");
         if (cy - sy / 2 < 0 || cy + sy / 2 > d.size_y || cz - sz / 2 < 0 || cz + sz / 2 > d.size_z) {
@@ -350,8 +361,9 @@ export function caseToSolverPlan(c: CaseCreate, opts: PlanOptions = {}): SolverP
 
   const uClamp = clampInletVelocity(mapping.uLat);
   if (uClamp.issue) issues.push(uClamp.issue);
+  issues.push(...lbmAngleIssues(c));
 
-  const [cxm, cym, czm] = modelCenter(c);
+  const [cxm, cym, czm] = modelCenter(c, opts.tunnel);
   const g = c.geometry;
   let obstacle: ObstaclePlan;
   if (g.kind === "sphere") {
@@ -392,6 +404,26 @@ export function caseToSolverPlan(c: CaseCreate, opts: PlanOptions = {}): SolverP
   };
   const memory = estimateMemory({ nx: d.nx, ny: d.ny, nz: d.nz, sliceStride: config.sliceStride, particles: particleCount });
   return { config, obstacle, mapping, issues, dx, memory };
+}
+
+/** `true`, якщо кути α, β підтримує локальне ядро LBM (`|кут| ≤ LBM_MAX_ANGLE_DEG`). */
+export function lbmAnglesSupported(alphaDeg: number, betaDeg: number): boolean {
+  return [alphaDeg, betaDeg].every((v) => Number.isFinite(v) && Math.abs(v) <= LBM_MAX_ANGLE_DEG);
+}
+
+/** Помилки кутів для локального LBM (ширші кути контракт дозволяє лише для сервера). */
+function lbmAngleIssues(c: CaseCreate): Issue[] {
+  const out: Issue[] = [];
+  for (const [k, v] of [["angle_of_attack_deg", c.flow.angle_of_attack_deg ?? 0], ["sideslip_deg", c.flow.sideslip_deg ?? 0]] as const) {
+    if (Number.isFinite(v) && Math.abs(v) > LBM_MAX_ANGLE_DEG && Math.abs(v) <= MAX_ANGLE_DEG) {
+      out.push({
+        severity: "error",
+        path: `flow.${k}`,
+        message: `Локальне ядро LBM підтримує кути до ±${LBM_MAX_ANGLE_DEG}° (задано ${v.toFixed(0)}°). Зменште кут або розрахуйте кейс на сервері.`,
+      });
+    }
+  }
+  return out;
 }
 
 /** Тіло на всю ширину труби по z (циліндр/екструзія): задача квазі-2D. */

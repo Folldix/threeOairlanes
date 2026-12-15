@@ -4,6 +4,7 @@ export * from "./coefficients";
 export * from "./convergence";
 export * from "./presets";
 export * from "./case";
+export * from "./caseGuard";
 export * from "./examples";
 export * from "./deeplink";
 export * from "./desktop";

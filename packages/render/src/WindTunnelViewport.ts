@@ -32,6 +32,8 @@ export interface ViewportOptions {
   theme?: ViewportTheme;
   /** false: без перетягування площини і гізмо (напр. порівняння результатів). */
   interactive?: boolean;
+  /** Межа кутів α, β, які можна задати гізмо (градуси). Типово 60° — межа локального ядра LBM. */
+  maxAngleDeg?: number;
 }
 
 const THEME = {
@@ -102,6 +104,7 @@ export class WindTunnelViewport {
   private gizmoPivot = new THREE.Object3D();
   private theme: ViewportTheme;
   private interactive: boolean;
+  private maxAngleDeg: number;
 
   private dims: TunnelDims = { nx: 1, ny: 1, nz: 1 };
   private tunnel = new THREE.Group();
@@ -143,6 +146,7 @@ export class WindTunnelViewport {
   constructor(private container: HTMLElement, opts: ViewportOptions = {}) {
     this.theme = opts.theme ?? "dark";
     this.interactive = opts.interactive ?? true;
+    this.maxAngleDeg = opts.maxAngleDeg ?? 60;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     container.appendChild(this.renderer.domElement);
@@ -544,7 +548,8 @@ export class WindTunnelViewport {
     });
     gizmo.addEventListener("objectChange", () => {
       const e = new THREE.Euler().setFromQuaternion(this.gizmoPivot.quaternion, "YZX");
-      const clamp = (r: number) => Math.min(90, Math.max(-90, Math.round(THREE.MathUtils.radToDeg(r))));
+      const lim = this.maxAngleDeg;
+      const clamp = (r: number) => Math.min(lim, Math.max(-lim, Math.round(THREE.MathUtils.radToDeg(r))));
       const beta = clamp(e.y);
       const alpha = clamp(e.z);
       this.setFlow(alpha, beta);
@@ -642,6 +647,9 @@ export class WindTunnelViewport {
     this.setCpSurface(null);
     for (const g of [this.tunnel, this.modelGroup]) g.children.forEach(dispose);
     this.renderer.dispose();
+    // Звільняємо WebGL-контекст одразу: браузер тримає обмежену кількість (~16) живих контекстів,
+    // а в'юпорти створюються щоразу при переході між екранами і для порівняння A/B.
+    this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 }

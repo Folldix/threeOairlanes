@@ -27,14 +27,22 @@ pnpm build:wasm        # збірка WASM-ядра (scripts/build-wasm.mjs)
 pnpm dev               # веб-клієнт (Vite)
 
 cargo test --workspace
-pnpm --filter @aero-tunnel/domain test
-pnpm lint && pnpm typecheck
+pnpm test              # юніт-тести domain і solver-backend (Vitest)
+pnpm lint && pnpm typecheck   # typecheck потребує зібраного WASM (pnpm build:wasm)
 pnpm e2e               # Playwright
 
 # сервер вручну: cp server/.env.example server/.env; docker compose -f server/docker-compose.yml --profile images build paraview
 docker compose -f server/docker-compose.yml up -d --build
 server/api/.venv/Scripts/python -m pytest server/api/tests validation/tests   # Windows; на Linux/macOS: .venv/bin/python
 ```
+
+## Як користуватися
+
+1. **Старт** — оберіть приклад (сфера, циліндр, NACA 0012, Ahmed body) або завантажте власну модель STL / OBJ / GLB. Парсинг і вокселізація йдуть у WASM-воркері, тож інтерфейс не блокується.
+2. **Редактор** — майстер із п'яти кроків: модель (довжина, Z-up) → труба (відстань до моделі й за нею в L, поперечний множник) → потік (U, α, β, ν) → сітка (пресети з оцінкою VRAM; недоступні для пристрою вимкнено) → запуск. Кути α, β для локального LBM — до ±60°, більші — лише на сервері.
+3. **Керування**: Пробіл — старт/пауза, R — скинути, 1–4 — ракурси камери, P — режим презентації. Площину зрізу можна перетягувати мишею прямо у в'юпорті, кути — кільцями гізмо.
+4. **Результати** — збережені прогони (кнопка «Зберегти прогін» або автоматично після `max_steps`) порівнюються попарно A/B із синхронними камерами; експорт CSV, VTK і PNG.
+5. **Сервер** — той самий кейс рахується в OpenFOAM для еталонного Cd/Cl; прогрес, залишки й лог приходять через WebSocket (з автоматичним перепідключенням; кнопка «Оновити стан» перечитує задачу вручну).
 
 ## Документи
 

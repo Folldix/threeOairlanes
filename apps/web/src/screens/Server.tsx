@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import { Alert, Button, LineChart, Panel, Stat, AccuracyBadge, useServerStore, useSimStore, isTerminal, CD_COLOR, CL_COLOR, cx, type ChartSeries } from "@aero-tunnel/ui";
 
 const PALETTE = ["#60a5fa", "#f59e0b", "#34d399", "#f472b6", "#a78bfa", "#fb923c"];
@@ -10,7 +9,6 @@ export function ServerScreen() {
   const s = useServerStore();
   const caseName = useSimStore((x) => x.caseDef.name);
   const sel = s.runs.find((r) => r.id === s.selectedId) ?? null;
-  useEffect(() => undefined, []);
   const residualSeries: ChartSeries[] = sel
     ? Object.entries(sel.residuals).map(([name, points], i) => ({ name, color: PALETTE[i % PALETTE.length]!, points }))
     : [];
@@ -25,7 +23,14 @@ export function ServerScreen() {
               data-testid="server-url"
               className="rounded border border-line bg-raise px-2 py-1 font-mono text-sm text-fg"
               defaultValue={s.baseUrl}
-              onBlur={(e) => e.target.value !== s.baseUrl && s.setBaseUrl(e.target.value.trim())}
+              spellCheck={false}
+              onBlur={(e) => {
+                const v = e.target.value.trim().replace(/\/+$/, "");
+                if (v && v !== s.baseUrl) s.setBaseUrl(v);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
             />
           </label>
           <Button data-testid="server-submit" variant="primary" disabled={s.busy} onClick={() => void s.submit()}>
@@ -59,7 +64,14 @@ export function ServerScreen() {
               <h2 className="text-lg font-semibold">{sel.name}</h2>
               <AccuracyBadge kind="server" />
               <span data-testid="server-status" className="text-sm">{STATUS_UK[sel.status] ?? sel.status}{sel.stage ? ` · ${sel.stage}` : ""}</span>
-              <Button data-testid="server-cancel" variant="danger" className="ml-auto" disabled={!active} onClick={() => void s.cancel(sel.id)}>Скасувати</Button>
+              <span className="ml-auto flex gap-2">
+                <Button data-testid="server-refresh" variant="ghost" onClick={() => void s.refresh(sel.id)} title="Перечитати стан задачі з сервера">Оновити стан</Button>
+                {active ? (
+                  <Button data-testid="server-cancel" variant="danger" onClick={() => void s.cancel(sel.id)}>Скасувати</Button>
+                ) : (
+                  <Button data-testid="server-remove" variant="ghost" onClick={() => s.remove(sel.id)} title="Прибрати зі списку (на сервері задача лишається)">Прибрати</Button>
+                )}
+              </span>
             </div>
             <div className="h-2 overflow-hidden rounded bg-raise"><div className="h-full bg-accent-hover" style={{ width: `${sel.progress * 100}%` }} /></div>
             {sel.error && <Alert kind="error">{sel.error}</Alert>}

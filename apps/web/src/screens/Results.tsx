@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { caseToSolverPlan, cdDifferencePercent, convergenceStatus } from "@aero-tunnel/domain";
+import { caseReynolds, caseToSolverPlan, cdDifferencePercent, convergenceStatus } from "@aero-tunnel/domain";
 import { fetchServerSlice } from "@aero-tunnel/api-client";
 import { defaultFieldScale, type FieldKind, type WindTunnelViewport } from "@aero-tunnel/render";
 import { sliceToFloat32 } from "@aero-tunnel/solver-backend";
@@ -32,8 +32,9 @@ function fieldOf(name: string): FieldKind {
   return n.includes("cp") || n === "p" ? "cp" : n.includes("vort") ? "vorticity" : "speed";
 }
 
-function useRunView(row: Row | null): RunView | null {
-  const [serverView, setServerView] = useState<RunView | null>(null);
+/** Вигляд прогону для в'юпорта + поле зрізу (для легенди). */
+function useRunView(row: Row | null): { view: RunView | null; field: FieldKind } {
+  const [serverView, setServerView] = useState<{ view: RunView; field: FieldKind } | null>(null);
   const local = useMemo<RunView | null>(() => {
     const r = row?.local;
     if (!r) return null;
@@ -69,29 +70,36 @@ function useRunView(row: Row | null): RunView | null {
     void (link ? fetchServerSlice(link) : Promise.resolve(null)).then((s) => {
       if (cancelled) return;
       if (!s) {
-        setServerView(base);
+        setServerView({ view: base, field: "speed" });
         return;
       }
       const axis = s.header.axis === "x" ? "yz" : s.header.axis === "y" ? "xz" : "xy";
       const field = fieldOf(s.header.field);
       const sc = defaultFieldScale(field, 1);
       const U = srv.caseDef.flow.inlet_velocity;
+      // Індекс комірки, що містить площину (центр комірки i — (i + 0.5)·dx), у межах домену.
+      const n = axis === "yz" ? d.nx : axis === "xz" ? d.ny : d.nz;
+      const index = Math.min(Math.max(Math.floor(s.header.position / dx), 0), n - 1);
       setServerView({
-        ...base,
-        slice: {
-          axis, index: Math.round(s.header.position / dx), width: s.header.shape[1], height: s.header.shape[0], data: s.data,
-          scale: { ...sc, scale: field === "speed" ? 1 / U : 1 },
+        field,
+        view: {
+          ...base,
+          slice: {
+            axis, index, width: s.header.shape[1], height: s.header.shape[0], data: s.data,
+            scale: { ...sc, scale: field === "speed" ? 1 / U : 1 },
+          },
         },
       });
-    }).catch(() => !cancelled && setServerView(base));
+    }).catch(() => !cancelled && setServerView({ view: base, field: "speed" }));
     return () => { cancelled = true; };
   }, [srv]);
-  return row?.local ? local : row?.server ? serverView : null;
+  if (row?.local) return { view: local, field: row.local.slice?.field ?? "speed" };
+  if (row?.server && serverView) return serverView;
+  return { view: null, field: "speed" };
 }
 
 function Pane({ row, sync, label, onReady }: { row: Row | null; sync: CameraSync; label: string; onReady: (v: WindTunnelViewport | null) => void }) {
-  const view = useRunView(row);
-  const field: FieldKind = row?.local?.slice?.field ?? "speed";
+  const { view, field } = useRunView(row);
   return (
     <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-line" data-testid={`pane-${label}`}>
       {view ? <ResultViewport view={view} sync={sync} onReady={onReady} testId={`result-viewport-${label}`} /> : (
@@ -125,7 +133,7 @@ export function ResultsScreen() {
     })),
     ...serverRuns.filter((r) => r.status === "done").map<Row>((r) => ({
       id: r.id, label: r.name, kind: "server", caseDef: r.caseDef, cd: r.result?.cd ?? null, cl: r.result?.cl ?? null, cs: null,
-      step: r.result?.step ?? r.step, re: (r.caseDef.flow.inlet_velocity * r.caseDef.reference.length) / r.caseDef.flow.kinematic_viscosity,
+      step: r.result?.step ?? r.step, re: caseReynolds(r.caseDef),
       cells: r.caseDef.domain.nx * r.caseDef.domain.ny * r.caseDef.domain.nz, history: r.forces.map((x) => ({ ...x, cs: 0 })), server: r,
     })),
   ], [local, serverRuns]);
@@ -152,7 +160,7 @@ export function ResultsScreen() {
           <thead className="text-left text-xs uppercase text-muted">
             <tr>
               <th className="p-2">A</th><th className="p-2">B</th><th className="p-2">Прогін</th><th className="p-2">Джерело</th>
-              <th className="p-2 text-right">Re</th><th className="p-2 text-right">Комірок</th><th className="p-2 text-right">Кроків</th>
+              <th className="p-2 text-right" title="Локальні прогони — ефективне (решіткове) Re; серверні — фізичне Re кейсу">Re</th><th className="p-2 text-right">Комірок</th><th className="p-2 text-right">Кроків</th>
               <th className="p-2 text-right">Cd</th><th className="p-2 text-right">Cl</th><th className="p-2 text-right">Cs</th><th className="p-2">Збіжність</th><th className="p-2">Експорт</th>
             </tr>
           </thead>
@@ -175,7 +183,14 @@ export function ResultsScreen() {
                   <td className="p-2">{conv.cdVariation === null ? "—" : conv.converged ? "так" : "ні"}</td>
                   <td className="flex gap-1 p-2">
                     <Button variant="ghost" onClick={() => exportCsv(r)}>CSV</Button>
-                    <Button variant="ghost" onClick={() => exportVtk(r)}>VTK</Button>
+                    <Button
+                      variant="ghost"
+                      disabled={!(r.local?.slice || r.server?.result?.artifacts?.vtk_url)}
+                      title={r.local && !r.local.slice ? "Немає зрізу: збережіть прогін, коли видно площину зрізу" : undefined}
+                      onClick={() => exportVtk(r)}
+                    >
+                      VTK
+                    </Button>
                     {r.local && <Button variant="ghost" onClick={() => removeRun(r.id)}>✕</Button>}
                   </td>
                 </tr>

@@ -5,7 +5,7 @@
 ## Структура монорепозиторію
 
 - `crates/solver-core` — LBM-фізика на `wgpu` + WGSL-шейдери (спільні для вебу та десктопу).
-- `crates/geometry` — парсинг бінарних STL/OBJ, нормалізація в GLB, вокселізація.
+- `crates/geometry` — парсинг STL (бінарний і ASCII), OBJ та GLB, ліміти імпорту, вокселізація, вітрові осі α/β.
 - `crates/solver-wasm` — `wasm-bindgen` обгортка для браузера (працює у Web Worker).
 - `apps/web` — веб-клієнт (React + Vite) та сторінка завантаження десктопної версії.
 - `apps/desktop/src-tauri` — нативна оболонка Tauri 2 (окремий потік симуляції, Tauri Channels, deep links `aerotunnel://`).
@@ -16,7 +16,8 @@
 - `packages/api-client` — REST + WebSocket клієнт і TypeScript-типи, згенеровані з OpenAPI.
 - `server/api` — FastAPI (REST, WebSocket `/ws/runs/{id}`, видача підписаних URL у MinIO).
 - `server/worker` — Celery-воркери з OpenFOAM (`snappyHexMesh`, `simpleFoam`) та `pvpython` для постобробки.
-- `validation/` — еталонні кейси для перевірки фізики (циліндр, сфера, NACA 0012, Ahmed body).
+- `validation/` — еталонні кейси для перевірки фізики (сфера, NACA 0012, Ahmed body); циліндр (стійкість, збереження маси) — у GPU-тестах `crates/solver-core/tests`.
+- `e2e/` — Playwright-тести веб-клієнта; `docs/` — архітектура, звіт V&V, випуск десктопу.
 
 ## Архітектурні інваріанти (ОБОВ'ЯЗКОВО)
 
@@ -49,12 +50,12 @@
 
 - **Rust (ядро та геометрія):**
   `cargo test --workspace`
-  `cargo clippy --workspace -- -D warnings`
+  `cargo clippy --workspace --all-targets -- -D warnings` (як у CI)
 - **WASM-збірка:**
-  `wasm-pack build crates/solver-wasm --target web`
+  `pnpm build:wasm` — `wasm-pack build crates/solver-wasm --target web` + копіювання `pkg` у `apps/web/src/wasm/pkg` (без цього `pnpm typecheck` не знайде `@aero-tunnel/wasm-pkg`).
 - **Frontend / Packages:**
   `pnpm install`
-  `pnpm --filter @aero-tunnel/domain test`
+  `pnpm test` (domain + solver-backend) або `pnpm --filter @aero-tunnel/domain test`
   `pnpm lint && pnpm typecheck`
 - **Backend (локальний стенд):**
   `docker compose -f server/docker-compose.yml up -d`

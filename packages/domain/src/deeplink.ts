@@ -1,4 +1,5 @@
 import type { CaseCreate } from "@aero-tunnel/api-client/types";
+import { parseCaseCreate } from "./caseGuard";
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -62,11 +63,12 @@ export function buildDesktopDeepLink(c: CaseCreate): string {
   return `aerotunnel://open?case=${base64UrlEncode(json)}`;
 }
 
+/** Розбирає deep link; `null`, якщо посилання некоректне або `case` не має структури `CaseCreate`. */
 export function parseDesktopDeepLink(url: string): CaseCreate | null {
   const m = /^aerotunnel:\/\/open\?(?:.*&)?case=([A-Za-z0-9_-]+)/.exec(url);
   if (!m) return null;
   try {
-    return JSON.parse(utf8Decode(base64UrlDecode(m[1]!))) as CaseCreate;
+    return parseCaseCreate(JSON.parse(utf8Decode(base64UrlDecode(m[1]!))));
   } catch {
     return null;
   }
